@@ -65,9 +65,9 @@ func tlsConfig(host, caFile string) (*tls.Config, error) {
 
 // connect opens a logged-in IMAP connection. The connection is closed when
 // ctx ends. Call done when finished.
-func (a *Account) connect(ctx context.Context) (c *imapclient.Client, done func(), err error) {
+func (a *Account) connect(ctx context.Context) (*imapclient.Client, func(), error) {
 	addr := net.JoinHostPort(a.cfg.IMAP.Host, strconv.Itoa(a.cfg.IMAP.Port))
-	c, err = imapclient.DialTLS(addr, &imapclient.Options{
+	c, err := imapclient.DialTLS(addr, &imapclient.Options{
 		TLSConfig:   a.imapTLS,
 		WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader},
 	})

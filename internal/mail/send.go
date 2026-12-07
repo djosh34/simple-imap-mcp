@@ -11,6 +11,7 @@ import (
 	"net"
 	netmail "net/mail"
 	"net/smtp"
+	"net/textproto"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +20,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-message"
 	"github.com/emersion/go-message/mail"
-	"github.com/emersion/go-message/textproto"
+	gmtextproto "github.com/emersion/go-message/textproto"
 )
 
 // Outgoing is a plain-text mail to send.
@@ -40,6 +41,18 @@ type Sent struct {
 	// The mail did go out: do not send it again.
 	CopyErr error
 }
+
+// UnsureError means the connection failed after the whole mail was handed
+// to the SMTP server but before it answered: the mail may have gone out.
+type UnsureError struct {
+	MessageID string
+	Err       error
+}
+
+func (e *UnsureError) Error() string {
+	return "no answer after the mail was handed over: " + e.Err.Error()
+}
+func (e *UnsureError) Unwrap() error { return e.Err }
 
 // Send builds the mail, sends it over SMTP and saves a copy to the Sent
 // mailbox. An error means nothing was sent.
@@ -74,11 +87,15 @@ func (a *Account) Send(ctx context.Context, out Outgoing) (*Sent, error) {
 	if err != nil {
 		return nil, err
 	}
+	sent := &Sent{MessageID: "<" + msgID + ">"}
 	if err := a.submit(ctx, rcpts, raw); err != nil {
+		var unsure *UnsureError
+		if errors.As(err, &unsure) {
+			unsure.MessageID = sent.MessageID
+		}
 		return nil, err
 	}
 
-	sent := &Sent{MessageID: "<" + msgID + ">"}
 	if a.cfg.IMAP.SentMailbox != "" {
 		sent.SentID, sent.CopyErr = a.saveCopy(ctx, raw)
 	}
@@ -107,7 +124,7 @@ func (a *Account) references(ctx context.Context, id ID) ([]string, error) {
 	if len(msgs) == 0 {
 		return nil, fmt.Errorf("no mail with id %s to reply to", id)
 	}
-	th, err := textproto.ReadHeader(bufio.NewReader(bytes.NewReader(msgs[0].FindBodySection(section))))
+	th, err := gmtextproto.ReadHeader(bufio.NewReader(bytes.NewReader(msgs[0].FindBodySection(section))))
 	if err != nil {
 		return nil, fmt.Errorf("parse header of %s: %w", id, err)
 	}
@@ -260,7 +277,12 @@ func (a *Account) submit(ctx context.Context, rcpts []string, raw []byte) error 
 		return fmt.Errorf("smtp write: %w", err)
 	}
 	if err := w.Close(); err != nil {
-		return fmt.Errorf("smtp: mail not accepted: %w", err)
+		// A reply code is a clear "no"; anything else leaves it open.
+		var reply *textproto.Error
+		if errors.As(err, &reply) {
+			return fmt.Errorf("smtp: mail not accepted: %w", err)
+		}
+		return &UnsureError{Err: err}
 	}
 	// The mail is accepted once DATA ends with 250. A failing QUIT does not undo that.
 	if err := c.Quit(); err != nil {

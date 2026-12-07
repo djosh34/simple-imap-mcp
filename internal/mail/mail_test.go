@@ -64,6 +64,7 @@ func TestFirstSentences(t *testing.T) {
 		{"No end mark", "No end mark"},
 		{"Version 1.2 is out.\n\nGet it now. Bye.", "Version 1.2 is out. Get it now."},
 		{strings.Repeat("é", 500), strings.Repeat("é", 200) + "…"},
+		{strings.Repeat("a", 300) + ". " + strings.Repeat("b", 300) + ". c.", strings.Repeat("a", 300) + ". " + strings.Repeat("b", 300) + "."},
 	} {
 		if got := firstSentences(tc.in, 2); got != tc.want {
 			t.Errorf("firstSentences(%q) = %q, want %q", tc.in, got, tc.want)

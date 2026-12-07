@@ -36,11 +36,21 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // session on it, as the CLI would use it.
 func connect(t *testing.T, cfg *config.Config) *mcp.ClientSession {
 	t.Helper()
+	return connectServer(t, newServer(t, cfg))
+}
+
+func newServer(t *testing.T, cfg *config.Config) *Server {
+	t.Helper()
 	account, err := mail.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hs := httptest.NewServer(New(account, cfg.MaxAttachmentBytes).Handler(token))
+	return New(account, cfg.MaxAttachmentBytes)
+}
+
+func connectServer(t *testing.T, srv *Server) *mcp.ClientSession {
+	t.Helper()
+	hs := httptest.NewServer(srv.Handler(token))
 	t.Cleanup(hs.Close)
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
 	cs, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{
@@ -469,7 +479,7 @@ func TestSendErrors(t *testing.T) {
 
 func TestSendDownloadsChatGPTFiles(t *testing.T) {
 	file := []byte("%PDF-1.4 the invoice")
-	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	files := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("sig") != "ok" {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -482,7 +492,9 @@ func TestSendDownloadsChatGPTFiles(t *testing.T) {
 	env := testmail.Start(t, testmail.Options{})
 	cfg := env.Config(t)
 	cfg.MaxAttachmentBytes = int64(len(file))
-	cs := connect(t, cfg)
+	srv := newServer(t, cfg)
+	srv.httpClient.Transport = files.Client().Transport // trusts the test certificate
+	cs := connectServer(t, srv)
 
 	ok(t, cs, "send", map[string]any{
 		"to": []string{"a@example.com"}, "subject": "invoice", "body": "attached",
@@ -505,8 +517,34 @@ func TestSendDownloadsChatGPTFiles(t *testing.T) {
 	if !res.IsError || !strings.Contains(text(res), "HTTP 403") {
 		t.Errorf("failed download: %s", text(res))
 	}
+	res = call(t, cs, "send", map[string]any{"to": []string{"a@example.com"}, "subject": "x", "body": "x",
+		"attachments": []map[string]any{{"download_url": "http://127.0.0.1:1/f", "file_id": "file_4"}}})
+	if !res.IsError || !strings.Contains(text(res), "must be https") {
+		t.Errorf("http download_url: %s", text(res))
+	}
 	if len(env.Delivered()) != 1 {
 		t.Error("a failed send delivered mail")
+	}
+}
+
+// Attachments keep their bytes: no charset conversion, any image type is an image.
+func TestReadAttachmentBytes(t *testing.T) {
+	env := testmail.Start(t, testmail.Options{})
+	raw := "From: a@example.com\r\nSubject: csv\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+		"--b\r\nContent-Type: text/plain\r\n\r\nsee files\r\n" +
+		"--b\r\nContent-Type: text/csv; charset=iso-8859-1\r\nContent-Disposition: attachment; filename=list.csv\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte("caf\xe9")) + "\r\n" +
+		"--b\r\nContent-Type: image/tiff\r\nContent-Disposition: attachment; filename=scan.tif\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte("II*\x00tiff")) + "\r\n--b--\r\n"
+	env.Append(t, "INBOX", []byte(raw))
+	cs := connect(t, env.Config(t))
+	csv := call(t, cs, "read", map[string]any{"id": "INBOX/1/1", "attachment": 1})
+	if er, isRes := csv.Content[1].(*mcp.EmbeddedResource); !isRes || string(er.Resource.Blob) != "caf\xe9" {
+		t.Errorf("csv attachment = %#v, want the original bytes", csv.Content[1])
+	}
+	tif := call(t, cs, "read", map[string]any{"id": "INBOX/1/1", "attachment": 2})
+	if ic, isImage := tif.Content[1].(*mcp.ImageContent); !isImage || string(ic.Data) != "II*\x00tiff" || ic.MIMEType != "image/tiff" {
+		t.Errorf("tiff attachment = %#v, want an image block", tif.Content[1])
 	}
 }
 

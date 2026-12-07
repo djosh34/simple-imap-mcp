@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-message"
 	"github.com/emersion/go-message/mail"
+	"github.com/emersion/go-message/textproto"
 )
 
 // Message is a parsed mail. The text is the first inline text/plain and the
@@ -48,52 +50,71 @@ func (p *textPicker) isText(mediaType string, attachment bool) bool {
 	return false
 }
 
-// Parse reads a full mail. Transfer encodings and charsets are decoded.
+// Parse reads a full mail. Transfer encodings are decoded everywhere;
+// charsets only in the text parts, so attachments keep their exact bytes.
 func Parse(raw []byte) (*Message, error) {
-	r, err := mail.CreateReader(bytes.NewReader(raw))
-	if err != nil && !message.IsUnknownCharset(err) {
+	r := bufio.NewReader(bytes.NewReader(raw))
+	h, err := textproto.ReadHeader(r)
+	if err != nil {
+		return nil, fmt.Errorf("parse mail header: %w", err)
+	}
+	m := &Message{Header: mail.Header{Header: message.Header{Header: h}}}
+	var pick textPicker
+	if err := m.addPart(h, r, &pick); err != nil {
 		return nil, fmt.Errorf("parse mail: %w", err)
 	}
-	m := &Message{Header: r.Header}
-	var pick textPicker
-	for {
-		p, err := r.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		// With an unknown charset the part is still there, undecoded.
-		if err != nil && !message.IsUnknownCharset(err) {
-			return nil, fmt.Errorf("parse mail: %w", err)
-		}
-		var mediaType, name string
-		attachment := false
-		switch h := p.Header.(type) {
-		case *mail.InlineHeader:
-			mediaType, _, _ = h.ContentType()
-			_, params, _ := h.ContentDisposition()
-			name = params["filename"]
-		case *mail.AttachmentHeader:
-			attachment = true
-			mediaType, _, _ = h.ContentType()
-			name, _ = h.Filename()
-		}
-		if mediaType == "" {
-			mediaType = "text/plain"
-		}
-		data, err := io.ReadAll(p.Body)
-		if err != nil {
-			return nil, fmt.Errorf("read part %s: %w", mediaType, err)
-		}
-		switch {
-		case !pick.isText(mediaType, attachment):
-			m.Attachments = append(m.Attachments, Attachment{Name: name, Type: mediaType, Data: data})
-		case mediaType == "text/plain":
-			m.Plain = string(data)
-		default:
-			m.HTML = string(data)
+	return m, nil
+}
+
+// addPart adds one MIME part, and for a multipart every part inside it, in order.
+func (m *Message) addPart(h textproto.Header, body io.Reader, pick *textPicker) error {
+	header := message.Header{Header: h.Copy()}
+	mediaType, params, _ := header.ContentType()
+	if mediaType == "" {
+		mediaType = "text/plain"
+	}
+	if strings.HasPrefix(mediaType, "multipart/") {
+		mr := textproto.NewMultipartReader(body, params["boundary"])
+		for {
+			p, err := mr.NextPart()
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if err := m.addPart(p.Header, p, pick); err != nil {
+				return err
+			}
 		}
 	}
-	return m, nil
+
+	disposition, _, _ := header.ContentDisposition()
+	isText := pick.isText(mediaType, strings.EqualFold(disposition, "attachment"))
+	if !isText {
+		// Without a charset, message.New leaves the bytes as they are.
+		delete(params, "charset")
+		header.SetContentType(mediaType, params)
+	}
+	// An unknown charset or transfer encoding leaves the body undecoded.
+	e, err := message.New(header, body)
+	if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
+		return err
+	}
+	data, err := io.ReadAll(e.Body)
+	if err != nil {
+		return fmt.Errorf("read part %s: %w", mediaType, err)
+	}
+	switch {
+	case !isText:
+		name, _ := (&mail.AttachmentHeader{Header: header}).Filename()
+		m.Attachments = append(m.Attachments, Attachment{Name: name, Type: mediaType, Data: data})
+	case mediaType == "text/plain":
+		m.Plain = string(data)
+	default:
+		m.HTML = string(data)
+	}
+	return nil
 }
 
 // Text is the mail text: the text/plain part when it is not empty, else the
@@ -172,28 +193,27 @@ func formatAddress(name, addr string) string {
 	return name + " <" + addr + ">"
 }
 
-// firstSentences returns the first n sentences of text, at most 400 bytes.
+// firstSentences returns the first n sentences of text. Text with fewer
+// sentence ends is cut at 400 bytes, so a row never holds a whole mail.
 func firstSentences(text string, n int) string {
 	text = strings.Join(strings.Fields(text), " ")
-	end := len(text)
 	for i := 0; i < len(text); i++ {
 		c := text[i]
 		if (c == '.' || c == '!' || c == '?') && (i+1 == len(text) || text[i+1] == ' ') {
 			if n--; n == 0 {
-				end = i + 1
-				break
+				return text[:i+1]
 			}
 		}
 	}
 	const maxLen = 400
-	if end > maxLen {
-		end = maxLen
-		for end > 0 && !utf8.RuneStart(text[end]) {
-			end--
-		}
-		return text[:end] + "…"
+	if len(text) <= maxLen {
+		return text
 	}
-	return text[:end]
+	end := maxLen
+	for !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end] + "…"
 }
 
 // structure applies the rule of Parse to an IMAP BODYSTRUCTURE, so search

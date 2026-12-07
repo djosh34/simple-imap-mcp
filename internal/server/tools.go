@@ -36,7 +36,18 @@ func New(account *mail.Account, maxAttachmentBytes int64) *Server {
 	return &Server{
 		account:            account,
 		maxAttachmentBytes: maxAttachmentBytes,
-		httpClient:         &http.Client{Timeout: 60 * time.Second},
+		httpClient: &http.Client{
+			Timeout: 60 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if req.URL.Scheme != "https" {
+					return errors.New("redirect to a URL that is not https")
+				}
+				if len(via) >= 10 {
+					return errors.New("too many redirects")
+				}
+				return nil
+			},
+		},
 	}
 }
 
@@ -207,9 +218,6 @@ func rawResult(id mail.ID, raw []byte) (*mcp.CallToolResult, error) {
 	}}, nil
 }
 
-// imageTypes are the image types MCP clients show to the model.
-var imageTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true}
-
 func attachmentResult(id mail.ID, m *mail.Message, n int) (*mcp.CallToolResult, error) {
 	if n > len(m.Attachments) {
 		return errorResult(fmt.Errorf("mail %s has %d attachments", id, len(m.Attachments))), nil
@@ -217,7 +225,7 @@ func attachmentResult(id mail.ID, m *mail.Message, n int) (*mcp.CallToolResult, 
 	a := m.Attachments[n-1]
 	label := &mcp.TextContent{Text: fmt.Sprintf("Attachment %d of mail %s: %s (%s, %d bytes)", n, id, a.Name, a.Type, len(a.Data))}
 	var body mcp.Content
-	if imageTypes[a.Type] {
+	if strings.HasPrefix(a.Type, "image/") {
 		body = &mcp.ImageContent{Data: a.Data, MIMEType: a.Type}
 	} else {
 		name := a.Name
@@ -348,6 +356,10 @@ func (s *Server) send(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallT
 	}
 
 	sent, err := s.account.Send(ctx, out)
+	var unsure *mail.UnsureError
+	if errors.As(err, &unsure) {
+		return errorResult(fmt.Errorf("the mail may have been sent, message id %s: %w. Search Sent or ask the recipient before sending it again", unsure.MessageID, unsure.Err)), nil
+	}
 	if err != nil {
 		return errorResult(fmt.Errorf("not sent: %w", err)), nil
 	}
@@ -369,6 +381,9 @@ func (s *Server) download(ctx context.Context, f fileParam, n int, budget *int64
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.DownloadURL, nil)
 	if err != nil {
 		return fail(err)
+	}
+	if req.URL.Scheme != "https" {
+		return fail(errors.New("download_url must be https"))
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
