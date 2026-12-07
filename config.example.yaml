@@ -1,0 +1,38 @@
+# simple-imap-mcp -config /etc/simple-imap-mcp.yaml
+# Secrets and the tunnel id are never in this file, only paths to files
+# that hold them.
+# Unknown keys are an error.
+
+# HTTP listener for the CLI. Requests need "Authorization: Bearer <token>".
+# Leave listen out to run without it.
+listen: 127.0.0.1:8765
+token_file: /run/secrets/mcp_token
+
+# Total size of all attachments of one send, downloaded or inline.
+# Default 26214400 (25 MiB).
+max_attachment_bytes: 26214400
+
+imap:
+  host: imap.example.com
+  port: 993                   # implicit TLS
+  username: you@example.com
+  password_file: /run/secrets/mail_password
+  # ca_file: /etc/ssl/my-ca.pem  # only for a server with a private CA
+  sent_mailbox: Sent          # gets a copy of every sent mail
+  trash_mailbox: Trash        # where delete moves mail
+
+smtp:
+  host: smtp.example.com
+  port: 465
+  starttls: false             # false: implicit TLS (465), true: STARTTLS (587)
+  username: you@example.com
+  password_file: /run/secrets/mail_password
+  from_address: you@example.com
+  from_name: Your Name
+
+# OpenAI Secure MCP Tunnel, for ChatGPT. Leave id_file out to run without it.
+# id_file holds the tunnel id (tunnel_...). The key is a restricted Platform
+# key with Tunnels Read + Use.
+tunnel:
+  id_file: /run/secrets/openai_tunnel_id
+  key_file: /run/secrets/openai_tunnel_key
