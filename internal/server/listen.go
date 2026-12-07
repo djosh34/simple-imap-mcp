@@ -1,0 +1,105 @@
+package server
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"log/slog"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	tunnelclient "github.com/openai/tunnel-client"
+)
+
+// Handler serves the MCP server at /mcp for callers with the token.
+//
+// Its request limit fits one send with attachments up to maxAttachmentBytes
+// as base64 (4/3 of the size) plus 1 MiB for the rest of the request.
+func (s *Server) Handler(token string) http.Handler {
+	srv := s.MCP()
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
+		Stateless:           true,
+		JSONResponse:        true,
+		MaxRequestBodyBytes: s.maxAttachmentBytes/3*4 + 4 + 1<<20,
+	})
+	want := []byte("Bearer " + token)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "missing or wrong token", http.StatusUnauthorized)
+			return
+		}
+		mcpHandler.ServeHTTP(w, r)
+	}))
+	return mux
+}
+
+// Listen serves Handler on addr until ctx ends.
+func (s *Server) Listen(ctx context.Context, addr, token string) error {
+	hs := &http.Server{Addr: addr, Handler: s.Handler(token), ReadHeaderTimeout: 10 * time.Second}
+	stop := context.AfterFunc(ctx, func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := hs.Shutdown(shutdownCtx); err != nil {
+			log.Printf("listener shutdown: %v", err)
+		}
+	})
+	defer stop()
+	log.Printf("listening on http://%s/mcp", addr)
+	if err := hs.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("listener: %w", err)
+	}
+	return nil
+}
+
+// Tunnel connects the MCP server to ChatGPT through the OpenAI Secure MCP
+// Tunnel, in memory, and runs until ctx ends or the tunnel stops.
+func (s *Server) Tunnel(ctx context.Context, tunnelID, key string) error {
+	serverSide, tunnelSide := mcp.NewInMemoryTransports()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- s.MCP().Run(ctx, serverSide) }()
+
+	client, err := tunnelclient.New(tunnelclient.Config{
+		TunnelID:  tunnelID,
+		APIKey:    key,
+		LogLevel:  slog.LevelWarn,
+		LogWriter: os.Stderr,
+	}, tunnelSide)
+	if err != nil {
+		return fmt.Errorf("tunnel: %w", err)
+	}
+	if err := client.Start(ctx); err != nil {
+		return fmt.Errorf("tunnel: %w", err)
+	}
+	defer func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stopCancel()
+		if err := client.Stop(stopCtx); err != nil {
+			log.Printf("tunnel stop: %v", err)
+		}
+	}()
+	if err := client.WaitUntilReady(ctx); err != nil {
+		return fmt.Errorf("tunnel: waiting for the first poll: %w", err)
+	}
+	log.Printf("tunnel: connected to tunnel %s", tunnelID)
+
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-client.Done():
+		return errors.New("tunnel: the tunnel client stopped")
+	case err := <-srvDone:
+		if err == nil || errors.Is(err, io.EOF) {
+			return errors.New("tunnel: the MCP session ended")
+		}
+		return fmt.Errorf("tunnel: MCP server: %w", err)
+	}
+}
