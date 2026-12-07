@@ -1,0 +1,1 @@
+# simple-imap-mcp
