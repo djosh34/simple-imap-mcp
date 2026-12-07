@@ -42,6 +42,7 @@ and can read the mail with `read`.
 - Subscriptions and the last reported mail are kept in `state_file`, so both
   survive a restart. Mail that arrives while the server is down is reported
   after the restart. Mail that was already in INBOX at the first start is not.
+- A failed delivery is retried for about four minutes, then dropped.
 - Each event id comes from the mail id, so a retry keeps it. If the server
   stops between sending an event and saving the state, that mail is sent once
   more after the restart, with the same event id.
@@ -51,8 +52,10 @@ and can read the mail with `read`.
 ## CLI
 
 The same binary is a command line client of a running server. It connects to
-the HTTP listener with the token and calls the same tools. Results are JSON;
-an attachment or the raw source is written to stdout as is.
+the HTTP listener with the token and calls the same tools. Results are JSON:
+`search` prints an array of rows, `update` prints `{"ids": {old: new}}` for
+moved mail, `send` prints the message id. An attachment or the raw source is
+written to stdout as is.
 
 ```sh
 export SIMPLE_IMAP_MCP_SERVER=http://10.0.0.5:8765

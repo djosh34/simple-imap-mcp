@@ -15,10 +15,11 @@ import (
 
 // NewMail is a mail that arrived in INBOX.
 type NewMail struct {
-	ID      ID
-	From    string
-	Subject string
-	Date    time.Time
+	ID       ID
+	From     string
+	Subject  string
+	Date     time.Time // from the Date header
+	Received time.Time // when the server got the mail
 }
 
 // Watcher keeps the last mail Watch reported and gets the new ones.
@@ -173,7 +174,7 @@ func reportNew(ctx context.Context, c *imapclient.Client, w Watcher) error {
 	}
 	slices.SortFunc(msgs, func(x, y *imapclient.FetchMessageBuffer) int { return cmp.Compare(x.UID, y.UID) })
 	for _, m := range msgs {
-		nm := NewMail{ID: ID{Mailbox: "INBOX", UIDValidity: last.UIDValidity, UID: m.UID}, Date: m.InternalDate}
+		nm := NewMail{ID: ID{Mailbox: "INBOX", UIDValidity: last.UIDValidity, UID: m.UID}, Date: m.InternalDate, Received: m.InternalDate}
 		if e := m.Envelope; e != nil {
 			nm.Subject = e.Subject
 			if len(e.From) > 0 {

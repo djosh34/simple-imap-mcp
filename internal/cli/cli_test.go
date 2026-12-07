@@ -80,15 +80,12 @@ func TestCommands(t *testing.T) {
 	}
 
 	// search, with flags.
-	var found struct {
-		Count int        `json:"count"`
-		Mails []mail.Row `json:"mails"`
-	}
+	var found []mail.Row
 	out = c.ok(t, "", "search", "--subject", "Invoice", "--unread", "--limit", "5")
-	if err := json.Unmarshal([]byte(out), &found); err != nil || found.Count != 1 || found.Mails[0].Attachments != 1 {
+	if err := json.Unmarshal([]byte(out), &found); err != nil || len(found) != 1 || found[0].Attachments != 1 {
 		t.Fatalf("search printed %s (%v)", out, err)
 	}
-	id := found.Mails[0].ID
+	id := found[0].ID
 
 	// read: the text as JSON, the attachment and the source as bytes.
 	var read struct{ Text string }
@@ -104,12 +101,16 @@ func TestCommands(t *testing.T) {
 	}
 
 	// update: flags after the id, as in "update ID --read --move-to Archive".
+	var updated struct{ IDs map[string]string }
 	out = c.ok(t, "", "update", id, "--read", "--flag", "--move-to", "Archive")
-	if !strings.Contains(out, `"to": "Archive/`) {
-		t.Errorf("update printed %s", out)
+	if err := json.Unmarshal([]byte(out), &updated); err != nil || !strings.HasPrefix(updated.IDs[id], "Archive/") {
+		t.Fatalf("update printed %s (%v)", out, err)
 	}
-	if out := c.ok(t, "", "search", "--mailbox", "Archive", "--read"); !strings.Contains(out, `"count": 1`) {
+	if out := c.ok(t, "", "search", "--mailbox", "Archive", "--read"); !strings.Contains(out, `"id":"`+updated.IDs[id]+`"`) {
 		t.Errorf("Archive: %s", out)
+	}
+	if out := c.ok(t, "", "update", updated.IDs[id], "--unflag"); out != "{\"ids\":{}}\n" {
+		t.Errorf("update without a move printed %s", out)
 	}
 }
 

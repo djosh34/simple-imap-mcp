@@ -164,7 +164,6 @@ var mailReceived = Definition{
 
 type ListParams struct {
 	mcp.ParamsBase
-	Cursor *string `json:"cursor,omitempty"`
 }
 
 type ListResult struct {
@@ -187,7 +186,6 @@ type SubscribeParams struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Delivery  Delivery        `json:"delivery"`
-	Cursor    *string         `json:"cursor,omitempty"`
 	// TTLMs is the lifetime in milliseconds the client asks for: absent for
 	// the server default, null for no expiry.
 	TTLMs json.RawMessage `json:"ttlMs,omitempty"`
@@ -391,14 +389,14 @@ func EventID(id mail.ID) string {
 
 // Report implements mail.Watcher: it sends mail.received to every
 // subscription, then saves m as the last reported mail. A delivery that
-// still fails after its retries is logged and dropped.
+// still fails after its retries, about four minutes, is logged and dropped,
+// so one dead callback does not stop push for the others.
 func (e *Events) Report(ctx context.Context, m mail.NewMail) error {
-	date := m.Date.Format(time.RFC3339)
 	body, err := json.Marshal(envelope{
 		EventID:   EventID(m.ID),
 		Name:      Name,
-		Timestamp: date,
-		Data:      payload{ID: m.ID.String(), From: m.From, Subject: m.Subject, Date: date},
+		Timestamp: m.Received.Format(time.RFC3339),
+		Data:      payload{ID: m.ID.String(), From: m.From, Subject: m.Subject, Date: m.Date.Format(time.RFC3339)},
 	})
 	if err != nil {
 		return err
@@ -440,8 +438,9 @@ func (e *Events) Report(ctx context.Context, m mail.NewMail) error {
 	return e.saveLocked()
 }
 
-// deliver posts one event with retries. It reports true when the callback
-// answered 410 Gone, so the subscription ends.
+// deliver posts one event, with up to 8 attempts spread over about four
+// minutes, so a short outage of the callback loses nothing. It reports true
+// when the callback answered 410 Gone, so the subscription ends.
 func (e *Events) deliver(ctx context.Context, s *subscription, eventID string, body []byte) (gone bool) {
 	wait := e.retry
 	for attempt := 1; ; attempt++ {
@@ -459,7 +458,7 @@ func (e *Events) deliver(ctx context.Context, s *subscription, eventID string, b
 		case err == nil:
 			err = fmt.Errorf("HTTP %d", status)
 		}
-		if attempt == 4 || ctx.Err() != nil {
+		if attempt == 8 || ctx.Err() != nil {
 			log.Printf("events: %s to %s failed after %d attempts: %v", eventID, s.ID, attempt, err)
 			return false
 		}

@@ -75,6 +75,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	switch args[0] {
 	case "search":
 		tool, build = "search", searchFlags(fs)
+		output = func(r *mcp.CallToolResult) error { return writeSearch(stdout, r) }
 	case "read":
 		var raw func() bool
 		tool = "read"
@@ -89,6 +90,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		tool, build = "send", sendFlags(fs, stdin)
 	case "update":
 		tool, build = "update", updateFlags(fs)
+		output = func(r *mcp.CallToolResult) error { return writeUpdate(stdout, r) }
 	default:
 		return usagef("unknown command %q: want %s", args[0], strings.Join(Commands, ", "))
 	}
@@ -355,21 +357,60 @@ func text(r *mcp.CallToolResult) string {
 // writeJSON prints the structured result, or the text when it is JSON
 // already, or else the text as {"text": ...}.
 func writeJSON(w io.Writer, r *mcp.CallToolResult) error {
-	var out []byte
-	var err error
 	t := text(r)
 	switch {
 	case r.StructuredContent != nil:
-		out, err = json.MarshalIndent(r.StructuredContent, "", "  ")
+		return printJSON(w, r.StructuredContent)
 	case json.Valid([]byte(t)):
-		out = []byte(t)
+		_, err := fmt.Fprintf(w, "%s\n", t)
+		return err
 	default:
-		out, err = json.MarshalIndent(map[string]string{"text": t}, "", "  ")
+		return printJSON(w, map[string]string{"text": t})
 	}
+}
+
+// writeSearch prints the rows of a search as a JSON array.
+func writeSearch(w io.Writer, r *mcp.CallToolResult) error {
+	var res struct {
+		Mails []json.RawMessage `json:"mails"`
+	}
+	if err := json.Unmarshal([]byte(text(r)), &res); err != nil {
+		return fmt.Errorf("search result: %w", err)
+	}
+	if res.Mails == nil {
+		res.Mails = []json.RawMessage{}
+	}
+	return printJSON(w, res.Mails)
+}
+
+// writeUpdate prints {"ids": {old id: new id}} for moved mail. The new id
+// is null when the server did not report it.
+func writeUpdate(w io.Writer, r *mcp.CallToolResult) error {
+	var res struct {
+		Moved []struct {
+			From string `json:"from"`
+			To   string `json:"to"`
+		} `json:"moved"`
+	}
+	if err := json.Unmarshal([]byte(text(r)), &res); err != nil {
+		return fmt.Errorf("update result: %w", err)
+	}
+	ids := map[string]*string{}
+	for _, m := range res.Moved {
+		ids[m.From] = nil
+		if m.To != "" {
+			ids[m.From] = &m.To
+		}
+	}
+	return printJSON(w, map[string]any{"ids": ids})
+}
+
+func printJSON(w io.Writer, v any) error {
+	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(w, "%s\n", out)
+	_, err = fmt.Fprintf(w, "%s\n", b)
 	return err
 }
 
