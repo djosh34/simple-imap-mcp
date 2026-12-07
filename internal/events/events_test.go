@@ -288,3 +288,28 @@ func TestSubscribeSaveFails(t *testing.T) {
 		t.Errorf("%d subscriptions after a failed save", len(e.state.Subscriptions))
 	}
 }
+
+// A refresh while a delivery is being retried keeps the retries going, so
+// the event still arrives.
+func TestRefreshKeepsRetries(t *testing.T) {
+	h := newHook(t, 500, 500)
+	e := load(t, filepath.Join(t.TempDir(), "state.json"), h.srv.Client())
+	e.retry = 100 * time.Millisecond
+	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- e.Report(context.Background(), newMail) }()
+	for len(h.got()) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := h.got(); len(got) != 3 {
+		t.Errorf("%d attempts, want 3 (two failures, then success)", len(got))
+	}
+}

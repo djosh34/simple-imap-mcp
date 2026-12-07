@@ -413,14 +413,11 @@ func (e *Events) Report(ctx context.Context, m mail.NewMail) error {
 	}
 
 	e.mu.Lock()
-	var subs []*subscription
-	for _, id := range slices.Sorted(maps.Keys(e.state.Subscriptions)) {
-		subs = append(subs, e.state.Subscriptions[id])
-	}
+	ids := slices.Sorted(maps.Keys(e.state.Subscriptions))
 	e.mu.Unlock()
 
-	for _, s := range subs {
-		e.deliver(ctx, s, EventID(m.ID), body)
+	for _, id := range ids {
+		e.deliver(ctx, id, EventID(m.ID), body)
 	}
 	if err := ctx.Err(); err != nil {
 		return err // not saved, so the mail is reported again after a restart
@@ -444,30 +441,32 @@ func clip(s string) string {
 	return s
 }
 
-// current reports whether s is still stored and not expired. It removes an
-// expired subscription. A refresh stores a new subscription, so an attempt
-// for the old one stops.
-func (e *Events) current(s *subscription) bool {
+// current returns the subscription stored as id, or nil when it was
+// removed or has expired. It removes an expired subscription.
+func (e *Events) current(id string) *subscription {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state.Subscriptions[s.ID] != s {
-		return false
+	s := e.state.Subscriptions[id]
+	if s != nil && s.Expires != nil && time.Now().After(*s.Expires) {
+		log.Printf("events: %s expired", id)
+		delete(e.state.Subscriptions, id)
+		return nil
 	}
-	if s.Expires != nil && time.Now().After(*s.Expires) {
-		log.Printf("events: %s expired", s.ID)
-		delete(e.state.Subscriptions, s.ID)
-		return false
-	}
-	return true
+	return s
 }
 
-// deliver posts one event, with up to 8 attempts spread over about four
-// minutes, so a short outage of the callback loses nothing. Before each
-// attempt it checks that the subscription is still current. A 410 Gone
-// ends the subscription; Report saves that.
-func (e *Events) deliver(ctx context.Context, s *subscription, eventID string, body []byte) {
+// deliver posts one event to subscription id, with up to 8 attempts spread
+// over about four minutes, so a short outage of the callback loses nothing.
+// Each attempt uses the subscription as stored then: an unsubscribe stops
+// the retries, and a refresh, which keeps the id, makes them use the new
+// secret. A 410 Gone ends the subscription; Report saves that.
+func (e *Events) deliver(ctx context.Context, id, eventID string, body []byte) {
 	wait := e.retry
-	for attempt := 1; e.current(s); attempt++ {
+	for attempt := 1; ; attempt++ {
+		s := e.current(id)
+		if s == nil {
+			return
+		}
 		status, _, err := e.post(ctx, s, eventID, body)
 		switch {
 		case err == nil && status >= 200 && status <= 299:
