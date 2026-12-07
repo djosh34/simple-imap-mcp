@@ -208,7 +208,9 @@ func (a *Account) build(to, cc []*mail.Address, out Outgoing, refs []string) (ra
 	for _, at := range out.Attachments {
 		var ah mail.AttachmentHeader
 		typ, params, err := mime.ParseMediaType(at.Type)
-		if err != nil {
+		// A multipart part may not be base64 encoded (RFC 2045 6.4), so such
+		// a file goes out as plain bytes.
+		if err != nil || strings.HasPrefix(typ, "multipart/") {
 			typ, params = "application/octet-stream", nil
 		}
 		ah.SetContentType(typ, params)

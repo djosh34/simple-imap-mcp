@@ -573,6 +573,20 @@ func TestSend25MBThroughListener(t *testing.T) {
 	}
 	mustContain(t, string(env.Delivered()[0]), "Content-Type: text/csv; charset=iso-8859-1")
 
+	// A file declared as multipart goes out as plain bytes; the mail stays readable.
+	inner := "--x\r\nContent-Type: text/plain\r\n\r\nhi\r\n--x--\r\n"
+	ok(t, cs, "send", map[string]any{
+		"to": []string{"a@example.com"}, "subject": "mp", "body": "see file",
+		"inline_attachments": []map[string]any{{"file_name": "part.txt", "mime_type": "multipart/alternative; boundary=x", "content_base64": base64.StdEncoding.EncodeToString([]byte(inner))}},
+	})
+	mp, err := mail.Parse(env.Delivered()[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mp.Attachments) != 1 || string(mp.Attachments[0].Data) != inner || mp.Attachments[0].Type != "application/octet-stream" {
+		t.Fatalf("multipart attachment = %+v", mp.Attachments)
+	}
+
 	data := make([]byte, 25_000_000)
 	if _, err := rand.Read(data); err != nil {
 		t.Fatal(err)
@@ -581,10 +595,10 @@ func TestSend25MBThroughListener(t *testing.T) {
 		"to": []string{"a@example.com"}, "subject": "big", "body": "see attachment",
 		"inline_attachments": []map[string]any{{"file_name": "big.bin", "content_base64": base64.StdEncoding.EncodeToString(data)}},
 	})
-	if len(env.Delivered()) != 2 {
+	if len(env.Delivered()) != 3 {
 		t.Fatal("not delivered")
 	}
-	m, err := mail.Parse(env.Delivered()[1])
+	m, err := mail.Parse(env.Delivered()[2])
 	if err != nil {
 		t.Fatal(err)
 	}
