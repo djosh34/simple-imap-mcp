@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"mime"
 	"net"
 	netmail "net/mail"
 	"net/smtp"
@@ -197,7 +198,11 @@ func (a *Account) build(to, cc []*mail.Address, out Outgoing, refs []string) (ra
 	}
 	for _, at := range out.Attachments {
 		var ah mail.AttachmentHeader
-		ah.SetContentType(at.Type, nil)
+		typ, params, err := mime.ParseMediaType(at.Type)
+		if err != nil {
+			typ, params = "application/octet-stream", nil
+		}
+		ah.SetContentType(typ, params)
 		ah.SetFilename(at.Name)
 		ah.Set("Content-Transfer-Encoding", "base64")
 		aw, err := w.CreateAttachment(ah)

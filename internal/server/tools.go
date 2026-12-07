@@ -365,7 +365,7 @@ func (s *Server) send(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallT
 	sent, err := s.account.Send(ctx, out)
 	var unsure *mail.UnsureError
 	if errors.As(err, &unsure) {
-		return errorResult(fmt.Errorf("the mail may have been sent, message id %s: %w. Search Sent or ask the recipient before sending it again", unsure.MessageID, unsure.Err)), nil
+		return errorResult(fmt.Errorf("the mail may have been sent, message id %s: %w. Check that it did not arrive before sending it again", unsure.MessageID, unsure.Err)), nil
 	}
 	if err != nil {
 		return errorResult(fmt.Errorf("not sent: %w", err)), nil
@@ -501,14 +501,14 @@ func parseDate(field, s string) (time.Time, error) {
 	return t, nil
 }
 
-// mediaType reduces a Content-Type such as "text/plain; charset=utf-8" to
-// its media type, or application/octet-stream when there is none.
+// mediaType cleans a Content-Type such as "text/calendar; method=REQUEST",
+// or gives application/octet-stream when it is missing or invalid.
 func mediaType(contentType string) string {
-	t, _, err := mime.ParseMediaType(contentType)
+	t, params, err := mime.ParseMediaType(contentType)
 	if err != nil || !strings.Contains(t, "/") {
 		return "application/octet-stream"
 	}
-	return t
+	return mime.FormatMediaType(t, params)
 }
 
 func orDefault(s, def string) string {

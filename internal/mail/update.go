@@ -24,8 +24,8 @@ type Moved struct {
 	To   string `json:"to,omitempty"`
 }
 
-// Update changes flags and moves mail. It first checks that every id and the
-// destination mailbox exist, so a typo in either changes nothing.
+// Update changes flags and moves mail. It first checks that every id exists,
+// so a typo in an id changes nothing.
 func (a *Account) Update(ctx context.Context, ids []ID, ch Change) ([]Moved, error) {
 	if ch.Delete && ch.MoveTo != "" {
 		return nil, errors.New("set move_to or delete, not both")
@@ -44,11 +44,6 @@ func (a *Account) Update(ctx context.Context, ids []ID, ch Change) ([]Moved, err
 	}
 	defer done()
 
-	if dest != "" {
-		if _, err := c.Status(dest, &imap.StatusOptions{NumMessages: true}).Wait(); err != nil {
-			return nil, fmt.Errorf("mailbox %s: %w; nothing was changed", dest, err)
-		}
-	}
 	groups := groupByMailbox(ids)
 	for _, g := range groups {
 		if err := checkExist(c, g); err != nil {
@@ -74,7 +69,11 @@ func (a *Account) Update(ctx context.Context, ids []ID, ch Change) ([]Moved, err
 		// the server lacks MOVE.
 		data, err := c.Move(uids, dest).Wait()
 		if err != nil {
-			return moved, fmt.Errorf("move %s to %s: %w", g[0].Mailbox, dest, err)
+			err = fmt.Errorf("move %s to %s: %w", g[0].Mailbox, dest, err)
+			if ch.Read != nil || ch.Flagged != nil {
+				err = fmt.Errorf("%w; the read and flagged changes of these mails were already made", err)
+			}
+			return moved, err
 		}
 		moved = append(moved, movedIDs(g, dest, data)...)
 	}

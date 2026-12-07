@@ -102,12 +102,13 @@ func (m *Message) addPart(h textproto.Header, body io.Reader, pick *textPicker) 
 		delete(params, "charset")
 		header.SetContentType(mediaType, params)
 	}
-	// An unknown charset or transfer encoding leaves the body undecoded.
+	// An unknown charset leaves the text as it is. An unknown transfer
+	// encoding or a broken body is this part's error.
+	var data []byte
 	e, err := message.New(header, body)
-	if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
-		return err
+	if err == nil || message.IsUnknownCharset(err) {
+		data, err = io.ReadAll(e.Body)
 	}
-	data, err := io.ReadAll(e.Body)
 	if err != nil {
 		data = nil
 		err = fmt.Errorf("decode %s part: %w", mediaType, err)
@@ -269,8 +270,8 @@ func decodePart(p *imap.BodyStructureSinglePart, body []byte) (string, error) {
 	h.SetContentType(p.MediaType(), p.Params)
 	h.Set("Content-Transfer-Encoding", p.Encoding)
 	e, err := message.New(h, bytes.NewReader(body))
-	if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
-		return "", err
+	if err != nil && !message.IsUnknownCharset(err) {
+		return "", fmt.Errorf("decode %s part: %w", p.MediaType(), err)
 	}
 	b, err := io.ReadAll(e.Body)
 	if err != nil {

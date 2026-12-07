@@ -484,7 +484,7 @@ func TestSendDownloadsChatGPTFiles(t *testing.T) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Content-Type", "application/pdf; name=invoice.pdf")
+		w.Header().Set("Content-Type", "text/calendar; method=REQUEST")
 		_, _ = w.Write(file)
 	}))
 	defer files.Close()
@@ -501,7 +501,7 @@ func TestSendDownloadsChatGPTFiles(t *testing.T) {
 		"attachments": []map[string]any{{"download_url": files.URL + "/f?sig=ok", "file_id": "file_1", "file_name": "invoice.pdf"}},
 	})
 	raw := string(env.Delivered()[0])
-	mustContain(t, raw, `filename=invoice.pdf`, "Content-Type: application/pdf", base64.StdEncoding.EncodeToString(file))
+	mustContain(t, raw, `filename=invoice.pdf`, "Content-Type: text/calendar; method=REQUEST", base64.StdEncoding.EncodeToString(file))
 
 	// A second copy of the file is over the budget of one send.
 	twice := []map[string]any{
@@ -539,10 +539,16 @@ func TestReadAttachmentBytes(t *testing.T) {
 	env.Append(t, "INBOX", []byte(raw))
 	cs := connect(t, env.Config(t))
 	csv := call(t, cs, "read", map[string]any{"id": "INBOX/1/1", "attachment": 1})
+	if csv.IsError || len(csv.Content) != 2 {
+		t.Fatalf("csv attachment: %s", text(csv))
+	}
 	if er, isRes := csv.Content[1].(*mcp.EmbeddedResource); !isRes || string(er.Resource.Blob) != "caf\xe9" {
 		t.Errorf("csv attachment = %#v, want the original bytes", csv.Content[1])
 	}
 	tif := call(t, cs, "read", map[string]any{"id": "INBOX/1/1", "attachment": 2})
+	if tif.IsError || len(tif.Content) != 2 {
+		t.Fatalf("tiff attachment: %s", text(tif))
+	}
 	if ic, isImage := tif.Content[1].(*mcp.ImageContent); !isImage || string(ic.Data) != "II*\x00tiff" || ic.MIMEType != "image/tiff" {
 		t.Errorf("tiff attachment = %#v, want an image block", tif.Content[1])
 	}
@@ -603,12 +609,16 @@ func TestUpdate(t *testing.T) {
 		{"ids": []string{"INBOX/1/3", "INBOX/1/1"}, "read": true}, // 1 was moved
 		{"ids": []string{"INBOX/1/3"}},
 		{"ids": []string{"INBOX/1/3"}, "move_to": "Archive", "delete": true},
-		{"ids": []string{"INBOX/1/3"}, "move_to": "NoSuchMailbox", "read": false},
+		{"ids": []string{"INBOX/1/3"}, "move_to": "NoSuchMailbox"},
 		{"ids": []string{}},
 	} {
 		if res := call(t, cs, "update", bad); !res.IsError {
 			t.Errorf("update %v: no error", bad)
 		}
+	}
+	res := call(t, cs, "update", map[string]any{"ids": []string{"INBOX/1/3"}, "move_to": "NoSuchMailbox", "flagged": false})
+	if !res.IsError || !strings.Contains(text(res), "already made") {
+		t.Errorf("failed move after a flag change: %s", text(res))
 	}
 	if r := search(t, cs, map[string]any{"subject": "Two files"}); r.Count != 1 || r.Mails[0].Unread {
 		t.Errorf("a failed update changed mail: %+v", r)
@@ -634,6 +644,9 @@ func TestBrokenPart(t *testing.T) {
 	raw := "From: a@example.com\r\nSubject: broken\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n" +
 		"--b\r\nContent-Type: text/plain\r\n\r\nThe plain text is fine. It has two sentences.\r\n" +
 		"--b\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\n!!!not base64!!!\r\n--b--\r\n"
+	raw = strings.Replace(raw, "multipart/alternative", "multipart/mixed", 1)
+	raw = strings.Replace(raw, "--b--\r\n", "--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=x.pdf\r\n"+
+		"Content-Transfer-Encoding: x-unknown\r\n\r\nabc\r\n--b--\r\n", 1)
 	env.Append(t, "INBOX", []byte(raw))
 	cs := connect(t, env.Config(t))
 	if r := search(t, cs, nil); r.Mails[0].Snippet != "The plain text is fine. It has two sentences." {
@@ -642,5 +655,8 @@ func TestBrokenPart(t *testing.T) {
 	mustContain(t, ok(t, cs, "read", map[string]any{"id": "INBOX/1/1"}), "The plain text is fine.")
 	if res := call(t, cs, "read", map[string]any{"id": "INBOX/1/1", "format": "html"}); !res.IsError {
 		t.Error("format html of a broken HTML part: no error")
+	}
+	if res := call(t, cs, "read", map[string]any{"id": "INBOX/1/1", "attachment": 1}); !res.IsError {
+		t.Error("attachment with an unknown transfer encoding: no error")
 	}
 }
