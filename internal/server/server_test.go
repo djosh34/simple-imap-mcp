@@ -558,6 +558,20 @@ func TestReadAttachmentBytes(t *testing.T) {
 func TestSend25MBThroughListener(t *testing.T) {
 	env := testmail.Start(t, testmail.Options{})
 	cs := connect(t, env.Config(t))
+
+	// A file labelled with another charset goes out with its bytes unchanged.
+	ok(t, cs, "send", map[string]any{
+		"to": []string{"a@example.com"}, "subject": "csv", "body": "list",
+		"inline_attachments": []map[string]any{{"file_name": "l.csv", "mime_type": "text/csv; charset=iso-8859-1", "content_base64": base64.StdEncoding.EncodeToString([]byte("caf\xe9"))}},
+	})
+	csv, err := mail.Parse(env.Delivered()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(csv.Attachments) != 1 || string(csv.Attachments[0].Data) != "caf\xe9" || csv.Attachments[0].Type != "text/csv" {
+		t.Fatalf("csv attachment = %+v", csv.Attachments)
+	}
+
 	data := make([]byte, 25_000_000)
 	if _, err := rand.Read(data); err != nil {
 		t.Fatal(err)
@@ -566,10 +580,10 @@ func TestSend25MBThroughListener(t *testing.T) {
 		"to": []string{"a@example.com"}, "subject": "big", "body": "see attachment",
 		"inline_attachments": []map[string]any{{"file_name": "big.bin", "content_base64": base64.StdEncoding.EncodeToString(data)}},
 	})
-	if len(env.Delivered()) != 1 {
+	if len(env.Delivered()) != 2 {
 		t.Fatal("not delivered")
 	}
-	m, err := mail.Parse(env.Delivered()[0])
+	m, err := mail.Parse(env.Delivered()[1])
 	if err != nil {
 		t.Fatal(err)
 	}

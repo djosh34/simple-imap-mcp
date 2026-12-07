@@ -42,8 +42,9 @@ type Env struct {
 	CAFile   string
 	User     *imapmemserver.User
 
-	hang bool
-	stop chan struct{} // closed when the test ends
+	hang      bool
+	dataReply int
+	stop      chan struct{} // closed when the test ends
 
 	mu        sync.Mutex
 	delivered [][]byte
@@ -56,6 +57,9 @@ type Options struct {
 	// HangAfterData makes the SMTP server take the whole mail and then never
 	// answer, as when a connection drops at the end of a send.
 	HangAfterData bool
+	// DataReply, when set, is the code the SMTP server answers a mail with
+	// after taking it, such as 299 or 554.
+	DataReply int
 }
 
 // Start runs both servers until the test ends. The user has the mailboxes
@@ -88,7 +92,7 @@ func Start(t *testing.T, opts Options) *Env {
 	go func() { _ = imapSrv.Serve(imapLn) }() // returns when the listener closes
 	t.Cleanup(func() { _ = imapSrv.Close() })
 
-	env := &Env{IMAPAddr: imapLn.Addr().String(), CAFile: caFile, User: user, hang: opts.HangAfterData, stop: make(chan struct{})}
+	env := &Env{IMAPAddr: imapLn.Addr().String(), CAFile: caFile, User: user, hang: opts.HangAfterData, dataReply: opts.DataReply, stop: make(chan struct{})}
 	t.Cleanup(func() { close(env.stop) })
 	smtpSrv := smtp.NewServer(smtp.BackendFunc(func(*smtp.Conn) (smtp.Session, error) {
 		return &session{env: env}, nil
@@ -177,8 +181,13 @@ func (s *session) Data(r io.Reader) error {
 	s.env.mu.Lock()
 	s.env.delivered = append(s.env.delivered, raw)
 	s.env.mu.Unlock()
-	_, err = s.env.User.Append("INBOX", literal{bytes.NewReader(raw), int64(len(raw))}, &imap.AppendOptions{})
-	return err
+	if _, err := s.env.User.Append("INBOX", literal{bytes.NewReader(raw), int64(len(raw))}, &imap.AppendOptions{}); err != nil {
+		return err
+	}
+	if s.env.dataReply != 0 {
+		return &smtp.SMTPError{Code: s.env.dataReply, Message: "test reply"}
+	}
+	return nil
 }
 
 type discardLogger struct{}

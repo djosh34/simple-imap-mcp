@@ -105,9 +105,13 @@ func (m *Message) addPart(h textproto.Header, body io.Reader, pick *textPicker) 
 	// An unknown charset leaves the text as it is. An unknown transfer
 	// encoding or a broken body is this part's error.
 	var data []byte
-	e, err := message.New(header, body)
-	if err == nil || message.IsUnknownCharset(err) {
-		data, err = io.ReadAll(e.Body)
+	err := checkEncoding(header.Get("Content-Transfer-Encoding"))
+	if err == nil {
+		var e *message.Entity
+		e, err = message.New(header, body)
+		if err == nil || message.IsUnknownCharset(err) {
+			data, err = io.ReadAll(e.Body)
+		}
 	}
 	if err != nil {
 		data = nil
@@ -272,6 +276,9 @@ func readStructure(bs imap.BodyStructure) structure {
 // decodePart decodes the body of one part fetched by its section path, with
 // the transfer encoding and charset that BODYSTRUCTURE gives for it.
 func decodePart(p *imap.BodyStructureSinglePart, body []byte) (string, error) {
+	if err := checkEncoding(p.Encoding); err != nil {
+		return "", fmt.Errorf("decode %s part: %w", p.MediaType(), err)
+	}
 	var h message.Header
 	h.SetContentType(p.MediaType(), p.Params)
 	h.Set("Content-Transfer-Encoding", p.Encoding)
@@ -284,4 +291,14 @@ func decodePart(p *imap.BodyStructureSinglePart, body []byte) (string, error) {
 		return "", fmt.Errorf("decode %s part: %w", p.MediaType(), err)
 	}
 	return string(b), nil
+}
+
+// checkEncoding fails for a transfer encoding go-message cannot decode. It is
+// checked on its own because an unknown charset hides this error.
+func checkEncoding(enc string) error {
+	switch strings.ToLower(strings.TrimSpace(enc)) {
+	case "", "7bit", "8bit", "binary", "base64", "quoted-printable":
+		return nil
+	}
+	return fmt.Errorf("unknown transfer encoding %q", enc)
 }

@@ -112,3 +112,33 @@ func TestSendUnsure(t *testing.T) {
 		t.Fatalf("err = %v, want an UnsureError with the message id", err)
 	}
 }
+
+// Any 2xx answer to the mail is a yes, 5xx a clear no.
+func TestSendReplyCodes(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		sent bool
+	}{{299, true}, {554, false}} {
+		env := testmail.Start(t, testmail.Options{DataReply: tc.code})
+		a, err := New(env.Config(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = a.Send(context.Background(), Outgoing{To: []string{"a@example.com"}, Subject: "x", Body: "x"})
+		var unsure *UnsureError
+		if (err == nil) != tc.sent || errors.As(err, &unsure) {
+			t.Errorf("reply %d: err = %v", tc.code, err)
+		}
+	}
+}
+
+func TestParseUnknownEncodingAndCharset(t *testing.T) {
+	raw := "Subject: x\r\nContent-Type: text/plain; charset=x-nonsense\r\nContent-Transfer-Encoding: x-nonsense\r\n\r\nabc\r\n"
+	m, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.PlainErr == nil || m.Plain != "" {
+		t.Errorf("plain %q, err %v; want the encoding error", m.Plain, m.PlainErr)
+	}
+}

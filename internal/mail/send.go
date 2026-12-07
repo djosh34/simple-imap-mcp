@@ -202,6 +202,9 @@ func (a *Account) build(to, cc []*mail.Address, out Outgoing, refs []string) (ra
 		if err != nil {
 			typ, params = "application/octet-stream", nil
 		}
+		// go-message refuses to write a part labelled with a charset other
+		// than UTF-8. The bytes go out unchanged; only the label is dropped.
+		delete(params, "charset")
 		ah.SetContentType(typ, params)
 		ah.SetFilename(at.Name)
 		ah.Set("Content-Transfer-Encoding", "base64")
@@ -280,14 +283,19 @@ func (a *Account) submit(ctx context.Context, rcpts []string, raw []byte) error 
 		return fmt.Errorf("smtp write: %w", err)
 	}
 	if err := w.Close(); err != nil {
-		// A reply code is a clear "no"; anything else leaves it open.
+		// net/smtp wants 250. Any 2xx is still a yes, 4xx and 5xx a clear
+		// no, and anything else, such as a lost connection, leaves it open.
 		var reply *textproto.Error
-		if errors.As(err, &reply) {
+		switch {
+		case errors.As(err, &reply) && reply.Code/100 == 2:
+			log.Printf("smtp: mail accepted with reply %d", reply.Code)
+		case errors.As(err, &reply) && (reply.Code/100 == 4 || reply.Code/100 == 5):
 			return fmt.Errorf("smtp: mail not accepted: %w", err)
+		default:
+			return &UnsureError{Err: err}
 		}
-		return &UnsureError{Err: err}
 	}
-	// The mail is accepted once DATA ends with 250. A failing QUIT does not undo that.
+	// The mail is accepted once DATA ends with 2xx. A failing QUIT does not undo that.
 	if err := c.Quit(); err != nil {
 		log.Printf("smtp quit after the mail was accepted: %v", err)
 	}
