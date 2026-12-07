@@ -215,3 +215,9 @@ func tlsFor(caFile string) (*tls.Config, error) {
 	}
 	return &tls.Config{RootCAs: roots}, nil
 }
+
+// TestRealMailPush: mail sent over SMTP to the real mail server gives one
+// signed mail.received webhook, also after a restart.
+func TestRealMailPush(t *testing.T) {
+	testPush(t, realMail(t))
+}

@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/emersion/go-imap/v2"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -57,9 +58,15 @@ type Events struct {
 }
 
 type state struct {
-	// Last is the id of the last mail reported, empty before the first start.
-	Last          string                   `json:"last"`
+	// Last is the last mail of INBOX reported, zero before the first start.
+	// Its UID is 0 when INBOX was empty at the start.
+	Last          last                     `json:"last"`
 	Subscriptions map[string]*subscription `json:"subscriptions"`
+}
+
+type last struct {
+	UIDValidity uint32   `json:"uidvalidity"`
+	UID         imap.UID `json:"uid"`
 }
 
 type subscription struct {
@@ -85,11 +92,6 @@ func Load(path string, client *http.Client) (*Events, error) {
 	}
 	if e.state.Subscriptions == nil {
 		e.state.Subscriptions = map[string]*subscription{}
-	}
-	if e.state.Last != "" {
-		if _, err := mail.ParseID(e.state.Last); err != nil {
-			return nil, fmt.Errorf("state file %s: %w", path, err)
-		}
 	}
 	return e, nil
 }
@@ -350,18 +352,17 @@ func (e *Events) verify(ctx context.Context, sub *subscription) error {
 func (e *Events) Last() mail.ID {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	id, err := mail.ParseID(e.state.Last)
-	if err != nil {
-		return mail.ID{} // empty before the first start; Load checked the rest
+	if e.state.Last.UIDValidity == 0 {
+		return mail.ID{}
 	}
-	return id
+	return mail.ID{Mailbox: "INBOX", UIDValidity: e.state.Last.UIDValidity, UID: e.state.Last.UID}
 }
 
 // Start implements mail.Watcher.
-func (e *Events) Start(last mail.ID) error {
+func (e *Events) Start(id mail.ID) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.state.Last = last.String()
+	e.state.Last = last{id.UIDValidity, id.UID}
 	return e.saveLocked()
 }
 
@@ -435,7 +436,7 @@ func (e *Events) Report(ctx context.Context, m mail.NewMail) error {
 	for _, id := range gone {
 		delete(e.state.Subscriptions, id)
 	}
-	e.state.Last = m.ID.String()
+	e.state.Last = last{m.ID.UIDValidity, m.ID.UID}
 	return e.saveLocked()
 }
 

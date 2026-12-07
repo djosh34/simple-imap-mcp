@@ -34,7 +34,7 @@ var Commands = []string{"search", "read", "send", "update"}
 // Results go to stdout as JSON; an attachment or raw source goes to stdout
 // as bytes. It returns the exit code.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	err := run(ctx, args, stdin, stdout)
+	err := run(ctx, args, stdin, stdout, stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
 	}
@@ -60,11 +60,12 @@ type list []string
 func (l *list) String() string     { return strings.Join(*l, ",") }
 func (l *list) Set(v string) error { *l = append(*l, v); return nil }
 
-func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return usagef("want a command: %s", strings.Join(Commands, ", "))
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	server := fs.String("server", os.Getenv("SIMPLE_IMAP_MCP_SERVER"), "address of the server's listener, such as http://10.0.0.5:8765")
 	tokenFile := fs.String("token-file", os.Getenv("SIMPLE_IMAP_MCP_TOKEN_FILE"), "file with the listener token")
 

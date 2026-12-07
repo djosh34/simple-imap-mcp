@@ -1,0 +1,233 @@
+package events
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/djosh34/simple-imap-mcp/internal/mail"
+)
+
+var secret = "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 32))
+
+// hook is a webhook endpoint. It echoes challenges and answers events with
+// the next status from statuses, then 200.
+type hook struct {
+	srv *httptest.Server
+
+	mu       sync.Mutex
+	statuses []int
+	ids      []string // webhook-id of every event request
+}
+
+func newHook(t *testing.T, statuses ...int) *hook {
+	h := &hook{statuses: statuses}
+	h.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var v struct{ Type, Challenge string }
+		if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
+			t.Error(err)
+		}
+		if v.Type == "verification" {
+			if err := json.NewEncoder(w).Encode(map[string]string{"challenge": v.Challenge}); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.ids = append(h.ids, r.Header.Get("webhook-id"))
+		if len(h.statuses) > 0 {
+			w.WriteHeader(h.statuses[0])
+			h.statuses = h.statuses[1:]
+		}
+	}))
+	t.Cleanup(h.srv.Close)
+	return h
+}
+
+func (h *hook) got() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.ids...)
+}
+
+func load(t *testing.T, path string, client *http.Client) *Events {
+	t.Helper()
+	e, err := Load(path, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.retry = time.Millisecond
+	return e
+}
+
+func params(url string) *SubscribeParams {
+	return &SubscribeParams{Name: Name, Delivery: Delivery{Mode: "webhook", URL: url, Secret: secret}}
+}
+
+var newMail = mail.NewMail{ID: mail.ID{Mailbox: "INBOX", UIDValidity: 7, UID: 42}, From: "a@example.com", Subject: "Hi", Date: time.Now()}
+
+func TestSubscribeAndDeliver(t *testing.T) {
+	ctx := context.Background()
+	h := newHook(t, http.StatusInternalServerError, http.StatusBadGateway)
+	path := filepath.Join(t.TempDir(), "state.json")
+	e := load(t, path, h.srv.Client())
+
+	res, err := e.subscribe(ctx, nil, params(h.srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RefreshBefore == nil || res.Cursor != nil {
+		t.Errorf("result = %+v", res)
+	}
+	// Subscribing again with the same URL updates the subscription.
+	again, err := e.subscribe(ctx, nil, params(h.srv.URL))
+	if err != nil || again.ID != res.ID || len(e.state.Subscriptions) != 1 {
+		t.Fatalf("second subscribe: %+v %v, %d subscriptions", again, err, len(e.state.Subscriptions))
+	}
+
+	// Two failures, then success: three attempts with the same event id.
+	if err := e.Report(ctx, newMail); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.got(); len(got) != 3 || got[0] != "evt_7_42" || got[2] != got[0] {
+		t.Errorf("webhook ids = %v", got)
+	}
+
+	// The state survives a restart.
+	e = load(t, path, h.srv.Client())
+	if e.Last() != newMail.ID || len(e.state.Subscriptions) != 1 {
+		t.Errorf("after reload: last %s, %d subscriptions", e.Last(), len(e.state.Subscriptions))
+	}
+
+	// Unsubscribe stops delivery.
+	if _, err := e.unsubscribe(ctx, nil, &SubscribeParams{Name: Name, Delivery: Delivery{Mode: "webhook", URL: h.srv.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	next := newMail
+	next.ID.UID++
+	if err := e.Report(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.got(); len(got) != 3 {
+		t.Errorf("delivered after unsubscribe: %v", got)
+	}
+}
+
+func TestGoneEndsSubscription(t *testing.T) {
+	h := newHook(t, http.StatusGone)
+	e := load(t, filepath.Join(t.TempDir(), "state.json"), h.srv.Client())
+	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Report(context.Background(), newMail); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.got()) != 1 || len(e.state.Subscriptions) != 0 {
+		t.Errorf("after 410: %d attempts, %d subscriptions", len(h.got()), len(e.state.Subscriptions))
+	}
+}
+
+func TestSubscribeRejects(t *testing.T) {
+	h := newHook(t)
+	e := load(t, filepath.Join(t.TempDir(), "state.json"), h.srv.Client())
+	bad := map[string]func(p *SubscribeParams){
+		"event":     func(p *SubscribeParams) { p.Name = "mail.sent" },
+		"arguments": func(p *SubscribeParams) { p.Arguments = json.RawMessage(`{"mailbox":"Spam"}`) },
+		"mode":      func(p *SubscribeParams) { p.Delivery.Mode = "poll" },
+		"secret":    func(p *SubscribeParams) { p.Delivery.Secret = "whsec_c2hvcnQ=" },
+		"http":      func(p *SubscribeParams) { p.Delivery.URL = strings.Replace(p.Delivery.URL, "https", "http", 1) },
+		"ttl":       func(p *SubscribeParams) { p.TTLMs = json.RawMessage(`-5`) },
+	}
+	for name, change := range bad {
+		p := params(h.srv.URL)
+		change(p)
+		var rpcErr *jsonrpc.Error
+		if _, err := e.subscribe(context.Background(), nil, p); !errors.As(err, &rpcErr) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	// A callback that does not echo the challenge.
+	silent := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer silent.Close()
+	e.client = silent.Client()
+	if _, err := e.subscribe(context.Background(), nil, params(silent.URL)); err == nil || !strings.Contains(err.Error(), "did not echo") {
+		t.Errorf("no echo: err = %v", err)
+	}
+	e.client = h.srv.Client()
+	if len(e.state.Subscriptions) != 0 {
+		t.Errorf("%d subscriptions stored", len(e.state.Subscriptions))
+	}
+	// An empty arguments object is fine.
+	p := params(h.srv.URL)
+	p.Arguments = json.RawMessage(`{}`)
+	if _, err := e.subscribe(context.Background(), nil, p); err != nil {
+		t.Error(err)
+	}
+}
+
+// The production client refuses a callback on a local address, such as the
+// test hook.
+func TestWebhookClientRefusesLocal(t *testing.T) {
+	h := newHook(t)
+	e := load(t, filepath.Join(t.TempDir(), "state.json"), WebhookClient())
+	_, err := e.subscribe(context.Background(), nil, params(h.srv.URL))
+	if err == nil || !strings.Contains(err.Error(), "is not public") {
+		t.Errorf("err = %v", err)
+	}
+	for addr, want := range map[string]bool{
+		"8.8.8.8": true, "2606:4700::1111": true,
+		"127.0.0.1": false, "10.1.2.3": false, "192.168.1.1": false, "100.64.0.1": false,
+		"169.254.1.1": false, "::1": false, "fd00::1": false, "::ffff:127.0.0.1": false, "198.51.100.7": false,
+	} {
+		if got := publicAddress(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("publicAddress(%s) = %v", addr, got)
+		}
+	}
+}
+
+func TestAdvertise(t *testing.T) {
+	ctx := context.Background()
+	srv := mcp.NewServer(&mcp.Implementation{Name: "s", Version: "0"}, nil)
+	serverT, clientT := mcp.NewInMemoryTransports()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() { _ = srv.Run(ctx, AdvertiseTransport{Transport: serverT}) }() // ends with ctx
+	conn, err := clientT.Connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := jsonrpc.MakeID(float64(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	init := json.RawMessage(`{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"c","version":"0"}}`)
+	if err := conn.Write(ctx, &jsonrpc.Request{ID: id, Method: "initialize", Params: init}); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res struct {
+		Capabilities map[string]json.RawMessage `json:"capabilities"`
+	}
+	if err := json.Unmarshal(msg.(*jsonrpc.Response).Result, &res); err != nil {
+		t.Fatal(err)
+	}
+	if string(res.Capabilities["events"]) != "{}" {
+		t.Errorf("capabilities = %v", res.Capabilities)
+	}
+}

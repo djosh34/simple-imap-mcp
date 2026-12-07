@@ -88,7 +88,9 @@ func (a *Account) connectWith(ctx context.Context, unilateral *imapclient.Unilat
 		return nil, nil, fmt.Errorf("imap login: %w", err)
 	}
 	return c, func() {
-		stop()
+		if !stop() {
+			return // ctx ended and closed the connection
+		}
 		if err := c.Logout().Wait(); err != nil {
 			log.Printf("imap logout: %v", err)
 		}
