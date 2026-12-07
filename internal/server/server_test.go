@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/djosh34/simple-imap-mcp/internal/config"
+	"github.com/djosh34/simple-imap-mcp/internal/events"
 	"github.com/djosh34/simple-imap-mcp/internal/mail"
 	"github.com/djosh34/simple-imap-mcp/internal/testmail"
 )
@@ -695,5 +697,41 @@ func TestBrokenPart(t *testing.T) {
 	}
 	if res := call(t, cs, "read", map[string]any{"id": "INBOX/1/1", "attachment": 1}); !res.IsError {
 		t.Error("attachment with an unknown transfer encoding: no error")
+	}
+}
+
+// The HTTP listener serves only the tools; events are for the tunnel.
+func TestListenerHasNoEvents(t *testing.T) {
+	env := testmail.Start(t, testmail.Options{})
+	cfg := env.Config(t)
+	account, err := mail.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, err := events.Load(filepath.Join(t.TempDir(), "state.json"), http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := New(account, ev, cfg.MaxAttachmentBytes).Handler(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(handler)
+	defer hs.Close()
+	c := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	if err := mcp.AddSendingCustomMethod[*events.ListParams, *events.ListResult](c, "events/list"); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := c.Connect(context.Background(), &mcp.StreamableClientTransport{
+		Endpoint:             hs.URL + "/mcp",
+		HTTPClient:           &http.Client{Transport: bearer{token}},
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	if _, err := mcp.CallCustomMethod[*events.ListParams, *events.ListResult](context.Background(), cs, "events/list", &events.ListParams{}); err == nil {
+		t.Error("events/list works on the HTTP listener")
 	}
 }

@@ -276,3 +276,15 @@ func TestLongSubject(t *testing.T) {
 		t.Errorf("clip gave %d bytes", len(got))
 	}
 }
+
+// When the state file cannot be written, subscribe changes nothing.
+func TestSubscribeSaveFails(t *testing.T) {
+	h := newHook(t)
+	e := load(t, filepath.Join(t.TempDir(), "missing-dir", "state.json"), h.srv.Client())
+	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err == nil {
+		t.Fatal("no error")
+	}
+	if len(e.state.Subscriptions) != 0 {
+		t.Errorf("%d subscriptions after a failed save", len(e.state.Subscriptions))
+	}
+}

@@ -137,7 +137,7 @@ func startPush(t *testing.T, cfg *config.Config, statePath string, client *http.
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(account, ev, cfg.MaxAttachmentBytes).MCP()
+	srv, err := New(account, ev, cfg.MaxAttachmentBytes).MCP(true)
 	if err != nil {
 		t.Fatal(err)
 	}

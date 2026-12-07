@@ -56,16 +56,17 @@ func New(account *mail.Account, ev *events.Events, maxAttachmentBytes int64) *Se
 	}
 }
 
-// MCP returns a new MCP server with the four tools, and the events methods
-// when the server has events.
-func (s *Server) MCP() (*mcp.Server, error) {
+// MCP returns a new MCP server with the four tools. withEvents adds the
+// events methods when the server has events; only the tunnel, where
+// ChatGPT connects, gets them.
+func (s *Server) MCP(withEvents bool) (*mcp.Server, error) {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "simple-imap-mcp", Version: "0.1.0"}, nil)
 	srv.AddReceivingMiddleware(logCalls)
 	srv.AddTool(searchTool, s.search)
 	srv.AddTool(readTool, s.read)
 	srv.AddTool(sendTool, s.send)
 	srv.AddTool(updateTool, s.update)
-	if s.events != nil {
+	if withEvents && s.events != nil {
 		if err := s.events.Register(srv); err != nil {
 			return nil, err
 		}

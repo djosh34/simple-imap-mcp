@@ -23,7 +23,7 @@ import (
 // Its request limit fits one send with attachments up to maxAttachmentBytes
 // as base64 (4/3 of the size) plus 1 MiB for the rest of the request.
 func (s *Server) Handler(token string) (http.Handler, error) {
-	srv, err := s.MCP()
+	srv, err := s.MCP(false)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +75,7 @@ func (s *Server) Listen(ctx context.Context, addr, token string) error {
 // Tunnel connects the MCP server to ChatGPT through the OpenAI Secure MCP
 // Tunnel, in memory, and runs until ctx ends or the tunnel client stops.
 func (s *Server) Tunnel(ctx context.Context, tunnelID, key string) error {
-	srv, err := s.MCP()
+	srv, err := s.MCP(true)
 	if err != nil {
 		return err
 	}

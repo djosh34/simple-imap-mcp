@@ -271,8 +271,14 @@ func (e *Events) subscribe(ctx context.Context, _ *mcp.ServerSession, p *Subscri
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	old, had := e.state.Subscriptions[sub.ID]
 	e.state.Subscriptions[sub.ID] = sub
 	if err := e.saveLocked(); err != nil {
+		if had {
+			e.state.Subscriptions[sub.ID] = old
+		} else {
+			delete(e.state.Subscriptions, sub.ID)
+		}
 		return nil, err
 	}
 	log.Printf("events: subscribed %s, expires %s", sub.ID, orNever(res.RefreshBefore))
@@ -310,11 +316,13 @@ func (e *Events) unsubscribe(_ context.Context, _ *mcp.ServerSession, p *Subscri
 	id := subscriptionID(p.Delivery.URL)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if _, ok := e.state.Subscriptions[id]; !ok {
+	old, ok := e.state.Subscriptions[id]
+	if !ok {
 		return &EmptyResult{}, nil
 	}
 	delete(e.state.Subscriptions, id)
 	if err := e.saveLocked(); err != nil {
+		e.state.Subscriptions[id] = old
 		return nil, err
 	}
 	log.Printf("events: unsubscribed %s", id)
