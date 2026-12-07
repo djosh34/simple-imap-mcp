@@ -45,12 +45,16 @@ func newServer(t *testing.T, cfg *config.Config) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(account, cfg.MaxAttachmentBytes)
+	return New(account, nil, cfg.MaxAttachmentBytes)
 }
 
 func connectServer(t *testing.T, srv *Server) *mcp.ClientSession {
 	t.Helper()
-	hs := httptest.NewServer(srv.Handler(token))
+	handler, err := srv.Handler(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(handler)
 	t.Cleanup(hs.Close)
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
 	cs, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{
@@ -228,7 +232,11 @@ func TestListenerNeedsToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hs := httptest.NewServer(New(account, 1<<20).Handler(token))
+	handler, err := New(account, nil, 1<<20).Handler(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(handler)
 	defer hs.Close()
 	for _, auth := range []string{"", "Bearer wrong"} {
 		req, err := http.NewRequest(http.MethodPost, hs.URL+"/mcp", strings.NewReader(`{}`))

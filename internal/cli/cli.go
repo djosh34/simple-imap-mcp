@@ -1,0 +1,392 @@
+// Package cli is the command line client. It is an MCP client of a running
+// server's HTTP listener and calls the same four tools as ChatGPT:
+//
+//	simple-imap-mcp search --from alice --limit 2
+//	simple-imap-mcp read INBOX/1700000000/4821 --attachment 1 > q4.xlsx
+//	simple-imap-mcp send --to bob@example.com --subject Invoice --body "Hi Bob" --attach ./invoice.pdf
+//	simple-imap-mcp update INBOX/1700000000/4821 --read --move-to Archive
+//
+// The server address and the token come from --server and --token-file, or
+// from SIMPLE_IMAP_MCP_SERVER and SIMPLE_IMAP_MCP_TOKEN_FILE.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// Commands are the CLI subcommands.
+var Commands = []string{"search", "read", "send", "update"}
+
+// Run runs one subcommand with its arguments, args[0] being the subcommand.
+// Results go to stdout as JSON; an attachment or raw source goes to stdout
+// as bytes. It returns the exit code.
+func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	err := run(ctx, args, stdin, stdout)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	var usage usageError
+	if errors.As(err, &usage) {
+		fmt.Fprintln(stderr, "simple-imap-mcp:", err)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "simple-imap-mcp:", err)
+		return 1
+	}
+	return 0
+}
+
+type usageError struct{ error }
+
+func usagef(format string, a ...any) error { return usageError{fmt.Errorf(format, a...)} }
+
+// list is a flag that may be given more than once.
+type list []string
+
+func (l *list) String() string     { return strings.Join(*l, ",") }
+func (l *list) Set(v string) error { *l = append(*l, v); return nil }
+
+func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) == 0 {
+		return usagef("want a command: %s", strings.Join(Commands, ", "))
+	}
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	server := fs.String("server", os.Getenv("SIMPLE_IMAP_MCP_SERVER"), "address of the server's listener, such as http://10.0.0.5:8765")
+	tokenFile := fs.String("token-file", os.Getenv("SIMPLE_IMAP_MCP_TOKEN_FILE"), "file with the listener token")
+
+	var tool string
+	var build func(pos []string) (map[string]any, error)
+	var output func(*mcp.CallToolResult) error
+	switch args[0] {
+	case "search":
+		tool, build = "search", searchFlags(fs)
+	case "read":
+		var raw func() bool
+		tool = "read"
+		build, raw = readFlags(fs)
+		output = func(r *mcp.CallToolResult) error {
+			if raw() {
+				return writeBytes(stdout, r)
+			}
+			return writeJSON(stdout, r)
+		}
+	case "send":
+		tool, build = "send", sendFlags(fs, stdin)
+	case "update":
+		tool, build = "update", updateFlags(fs)
+	default:
+		return usagef("unknown command %q: want %s", args[0], strings.Join(Commands, ", "))
+	}
+	if output == nil {
+		output = func(r *mcp.CallToolResult) error { return writeJSON(stdout, r) }
+	}
+	pos, err := parse(fs, args[1:])
+	if err != nil {
+		return err
+	}
+	toolArgs, err := build(pos)
+	if err != nil {
+		return err
+	}
+	if *server == "" {
+		return usagef("no server: set --server or SIMPLE_IMAP_MCP_SERVER")
+	}
+	if *tokenFile == "" {
+		return usagef("no token: set --token-file or SIMPLE_IMAP_MCP_TOKEN_FILE")
+	}
+	res, err := call(ctx, *server, *tokenFile, tool, toolArgs)
+	if err != nil {
+		return err
+	}
+	if res.IsError {
+		return errors.New(text(res))
+	}
+	return output(res)
+}
+
+// parse reads flags and positional arguments in any order, so that
+// "read ID --attachment 1" works.
+func parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil, err
+			}
+			return nil, usageError{err}
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		if args[0] == "--" {
+			return append(pos, args[1:]...), nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+func searchFlags(fs *flag.FlagSet) func([]string) (map[string]any, error) {
+	mailbox := fs.String("mailbox", "", "mailbox, default INBOX")
+	from := fs.String("from", "", "text in From")
+	to := fs.String("to", "", "text in To")
+	subject := fs.String("subject", "", "text in the subject")
+	text := fs.String("text", "", "text anywhere in the mail")
+	since := fs.String("since", "", "date YYYY-MM-DD, inclusive")
+	before := fs.String("before", "", "date YYYY-MM-DD, exclusive")
+	unread := fs.Bool("unread", false, "only unread mail")
+	read := fs.Bool("read", false, "only read mail")
+	limit := fs.Int("limit", 0, "most rows, default 20")
+	return func(pos []string) (map[string]any, error) {
+		if len(pos) > 0 {
+			return nil, usagef("search takes no arguments, only flags")
+		}
+		if *unread && *read {
+			return nil, usagef("--unread and --read exclude each other")
+		}
+		a := map[string]any{}
+		setString(a, "mailbox", *mailbox)
+		setString(a, "from", *from)
+		setString(a, "to", *to)
+		setString(a, "subject", *subject)
+		setString(a, "text", *text)
+		setString(a, "since", *since)
+		setString(a, "before", *before)
+		if *unread || *read {
+			a["unread"] = *unread
+		}
+		if *limit != 0 {
+			a["limit"] = *limit
+		}
+		return a, nil
+	}
+}
+
+// readFlags also returns whether the result is bytes for stdout.
+func readFlags(fs *flag.FlagSet) (func([]string) (map[string]any, error), func() bool) {
+	format := fs.String("format", "", "clean (default), html or raw; raw writes the message source to stdout")
+	attachment := fs.Int("attachment", 0, "write attachment N (1-based) to stdout")
+	build := func(pos []string) (map[string]any, error) {
+		if len(pos) != 1 {
+			return nil, usagef("read takes one mail id")
+		}
+		a := map[string]any{"id": pos[0]}
+		setString(a, "format", *format)
+		if *attachment != 0 {
+			a["attachment"] = *attachment
+		}
+		return a, nil
+	}
+	return build, func() bool { return *attachment != 0 || *format == "raw" }
+}
+
+func sendFlags(fs *flag.FlagSet, stdin io.Reader) func([]string) (map[string]any, error) {
+	var to, cc, bcc, attach list
+	fs.Var(&to, "to", "recipient; repeat for more")
+	fs.Var(&cc, "cc", "cc recipient; repeat for more")
+	fs.Var(&bcc, "bcc", "bcc recipient; repeat for more")
+	subject := fs.String("subject", "", "subject")
+	body := fs.String("body", "", "plain-text body")
+	bodyFile := fs.String("body-file", "", "file with the body; - is stdin")
+	replyTo := fs.String("reply-to", "", "id of the mail this replies to")
+	fs.Var(&attach, "attach", "file to attach; repeat for more")
+	return func(pos []string) (map[string]any, error) {
+		if len(pos) > 0 {
+			return nil, usagef("send takes no arguments, only flags")
+		}
+		if len(to) == 0 {
+			return nil, usagef("send needs --to")
+		}
+		if *body != "" && *bodyFile != "" {
+			return nil, usagef("--body and --body-file exclude each other")
+		}
+		text := *body
+		if *bodyFile != "" {
+			var b []byte
+			var err error
+			if *bodyFile == "-" {
+				b, err = io.ReadAll(stdin)
+			} else {
+				b, err = os.ReadFile(*bodyFile)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("body: %w", err)
+			}
+			text = string(b)
+		}
+		a := map[string]any{"to": []string(to), "subject": *subject, "body": text}
+		if len(cc) > 0 {
+			a["cc"] = []string(cc)
+		}
+		if len(bcc) > 0 {
+			a["bcc"] = []string(bcc)
+		}
+		setString(a, "reply_to_id", *replyTo)
+		var files []map[string]any
+		for _, path := range attach {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil, fmt.Errorf("attach: %w", err)
+			}
+			f := map[string]any{"file_name": filepath.Base(path), "content_base64": data} // []byte is base64 in JSON
+			if t := mime.TypeByExtension(filepath.Ext(path)); t != "" {
+				f["mime_type"] = t
+			}
+			files = append(files, f)
+		}
+		if files != nil {
+			a["inline_attachments"] = files
+		}
+		return a, nil
+	}
+}
+
+func updateFlags(fs *flag.FlagSet) func([]string) (map[string]any, error) {
+	read := fs.Bool("read", false, "mark read")
+	unread := fs.Bool("unread", false, "mark unread")
+	flagged := fs.Bool("flag", false, "flag")
+	unflag := fs.Bool("unflag", false, "remove the flag")
+	moveTo := fs.String("move-to", "", "mailbox to move the mail to")
+	del := fs.Bool("delete", false, "move the mail to Trash")
+	return func(pos []string) (map[string]any, error) {
+		if len(pos) == 0 {
+			return nil, usagef("update takes one or more mail ids")
+		}
+		if *read && *unread {
+			return nil, usagef("--read and --unread exclude each other")
+		}
+		if *flagged && *unflag {
+			return nil, usagef("--flag and --unflag exclude each other")
+		}
+		a := map[string]any{"ids": pos}
+		if *read || *unread {
+			a["read"] = *read
+		}
+		if *flagged || *unflag {
+			a["flagged"] = *flagged
+		}
+		setString(a, "move_to", *moveTo)
+		if *del {
+			a["delete"] = true
+		}
+		return a, nil
+	}
+}
+
+func setString(a map[string]any, key, v string) {
+	if v != "" {
+		a[key] = v
+	}
+}
+
+// bearer adds the token to every request.
+type bearer struct{ token string }
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+b.token)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// endpoint is server with /mcp added when it has no path.
+func endpoint(server string) (string, error) {
+	u, err := url.Parse(server)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", usagef("server %q is not an http:// or https:// address", server)
+	}
+	if u.Path == "" || u.Path == "/" {
+		u.Path = "/mcp"
+	}
+	return u.String(), nil
+}
+
+func call(ctx context.Context, server, tokenFile, tool string, args map[string]any) (*mcp.CallToolResult, error) {
+	b, err := os.ReadFile(tokenFile)
+	if err != nil {
+		return nil, fmt.Errorf("token: %w", err)
+	}
+	token := strings.TrimSpace(string(b))
+	if token == "" {
+		return nil, fmt.Errorf("token file %s is empty", tokenFile)
+	}
+	ep, err := endpoint(server)
+	if err != nil {
+		return nil, err
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "simple-imap-mcp-cli", Version: "0.1.0"}, nil)
+	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             ep,
+		HTTPClient:           &http.Client{Transport: bearer{token}},
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("connect to %s: %w", ep, err)
+	}
+	defer cs.Close()
+	return cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+}
+
+func text(r *mcp.CallToolResult) string {
+	var parts []string
+	for _, c := range r.Content {
+		if t, ok := c.(*mcp.TextContent); ok {
+			parts = append(parts, t.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// writeJSON prints the structured result, or the text when it is JSON
+// already, or else the text as {"text": ...}.
+func writeJSON(w io.Writer, r *mcp.CallToolResult) error {
+	var out []byte
+	var err error
+	t := text(r)
+	switch {
+	case r.StructuredContent != nil:
+		out, err = json.MarshalIndent(r.StructuredContent, "", "  ")
+	case json.Valid([]byte(t)):
+		out = []byte(t)
+	default:
+		out, err = json.MarshalIndent(map[string]string{"text": t}, "", "  ")
+	}
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "%s\n", out)
+	return err
+}
+
+// writeBytes writes the file in the result: an image, an embedded file, or
+// the message source as text.
+func writeBytes(w io.Writer, r *mcp.CallToolResult) error {
+	for _, c := range r.Content {
+		switch c := c.(type) {
+		case *mcp.ImageContent:
+			_, err := w.Write(c.Data)
+			return err
+		case *mcp.EmbeddedResource:
+			if c.Resource != nil {
+				_, err := w.Write(c.Resource.Blob)
+				return err
+			}
+		}
+	}
+	_, err := io.WriteString(w, text(r))
+	return err
+}

@@ -12,6 +12,10 @@ token_file: /run/secrets/mcp_token
 # Default 26214400 (25 MiB).
 max_attachment_bytes: 26214400
 
+# Event subscriptions from ChatGPT and the last mail reported as new.
+# Needed with the tunnel. The directory must be writable.
+state_file: /var/lib/simple-imap-mcp/state.json
+
 imap:
   host: imap.example.com
   port: 993                   # implicit TLS

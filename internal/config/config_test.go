@@ -28,6 +28,7 @@ func TestLoad(t *testing.T) {
 	yaml := strings.ReplaceAll(`
 listen: 127.0.0.1:8765
 token_file: DIR/token
+state_file: DIR/state.json
 imap:
   host: imap.example.com
   port: 993
@@ -61,6 +62,7 @@ tunnel:
 		"unknown key":      yaml + "extra: 1\n",
 		"missing secret":   strings.ReplaceAll(yaml, "/token", "/nope"),
 		"missing trash":    strings.ReplaceAll(yaml, "  trash_mailbox: Trash\n", ""),
+		"tunnel, no state": strings.ReplaceAll(yaml, "state_file: "+dir+"/state.json\n", ""),
 		"nothing to serve": strings.ReplaceAll(strings.ReplaceAll(yaml, "listen: 127.0.0.1:8765\n", ""), "  id_file: "+dir+"/tunnel_id\n", ""),
 	} {
 		bad = strings.ReplaceAll(bad, "DIR", dir)

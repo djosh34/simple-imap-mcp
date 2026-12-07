@@ -1,0 +1,534 @@
+// Package events implements MCP Events with webhook delivery, as OpenAI's
+// MCP Events docs describe, for one event: mail.received. Subscriptions and
+// the last reported mail live in one JSON state file, so both survive a
+// restart.
+package events
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/djosh34/simple-imap-mcp/internal/mail"
+)
+
+const (
+	// Name is the one event this server sends.
+	Name = "mail.received"
+	// defaultTTL is how long a subscription lasts when the client asks for
+	// no lifetime. ChatGPT refreshes it before then.
+	defaultTTL = 30 * 24 * time.Hour
+	// maxBody is OpenAI's limit for one delivery.
+	maxBody = 256 << 10
+)
+
+// Events holds the subscriptions and the last reported mail.
+// It is a mail.Watcher.
+type Events struct {
+	path   string
+	client *http.Client
+	retry  time.Duration // wait before the second attempt; doubles each time
+
+	mu    sync.Mutex
+	state state
+}
+
+type state struct {
+	// Last is the id of the last mail reported, empty before the first start.
+	Last          string                   `json:"last"`
+	Subscriptions map[string]*subscription `json:"subscriptions"`
+}
+
+type subscription struct {
+	ID      string     `json:"id"`
+	URL     string     `json:"url"`
+	Secret  string     `json:"secret"`
+	Expires *time.Time `json:"expires"` // nil: never
+}
+
+// Load reads the state file at path, or starts empty when it does not exist.
+// Webhooks go out through client; use WebhookClient outside tests.
+func Load(path string, client *http.Client) (*Events, error) {
+	e := &Events{path: path, client: client, retry: time.Second, state: state{Subscriptions: map[string]*subscription{}}}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return e, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("state file: %w", err)
+	}
+	if err := json.Unmarshal(b, &e.state); err != nil {
+		return nil, fmt.Errorf("state file %s: %w", path, err)
+	}
+	if e.state.Subscriptions == nil {
+		e.state.Subscriptions = map[string]*subscription{}
+	}
+	if e.state.Last != "" {
+		if _, err := mail.ParseID(e.state.Last); err != nil {
+			return nil, fmt.Errorf("state file %s: %w", path, err)
+		}
+	}
+	return e, nil
+}
+
+// saveLocked writes the state to a temp file and renames it over the old
+// one, so a crash leaves either the old or the new state.
+func (e *Events) saveLocked() error {
+	b, err := json.MarshalIndent(e.state, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(e.path), ".state-*")
+	if err != nil {
+		return fmt.Errorf("state file: %w", err)
+	}
+	_, err = tmp.Write(b)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), e.path)
+	}
+	if err != nil {
+		if rerr := os.Remove(tmp.Name()); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			log.Printf("state file: %v", rerr)
+		}
+		return fmt.Errorf("state file: %w", err)
+	}
+	return nil
+}
+
+// Register adds events/list, events/subscribe and events/unsubscribe to srv.
+// The client also needs capabilities.events; see AdvertiseTransport.
+func (e *Events) Register(srv *mcp.Server) error {
+	return errors.Join(
+		mcp.AddReceivingCustomMethod(srv, "events/list", e.list),
+		mcp.AddReceivingCustomMethod(srv, "events/subscribe", e.subscribe),
+		mcp.AddReceivingCustomMethod(srv, "events/unsubscribe", e.unsubscribe),
+	)
+}
+
+type object = map[string]any
+
+// Definition is the entry of mail.received in events/list.
+type Definition struct {
+	Name          string   `json:"name"`
+	Description   string   `json:"description"`
+	Delivery      []string `json:"delivery"`
+	InputSchema   object   `json:"inputSchema"`
+	PayloadSchema object   `json:"payloadSchema"`
+}
+
+var mailReceived = Definition{
+	Name:        Name,
+	Description: "A new mail arrived in INBOX. Read it with the read tool and its id.",
+	Delivery:    []string{"webhook"},
+	InputSchema: object{"type": "object", "properties": object{}, "additionalProperties": false},
+	PayloadSchema: object{
+		"type": "object",
+		"properties": object{
+			"id":      object{"type": "string", "description": "Mail id for the read and update tools."},
+			"from":    object{"type": "string"},
+			"subject": object{"type": "string"},
+			"date":    object{"type": "string", "format": "date-time"},
+		},
+		"required":             []string{"id", "from", "subject", "date"},
+		"additionalProperties": false,
+	},
+}
+
+type ListParams struct {
+	mcp.ParamsBase
+	Cursor *string `json:"cursor,omitempty"`
+}
+
+type ListResult struct {
+	mcp.ResultBase
+	Events []Definition `json:"events"`
+}
+
+func (e *Events) list(context.Context, *mcp.ServerSession, *ListParams) (*ListResult, error) {
+	return &ListResult{Events: []Definition{mailReceived}}, nil
+}
+
+type Delivery struct {
+	Mode   string `json:"mode"`
+	URL    string `json:"url"`
+	Secret string `json:"secret,omitempty"`
+}
+
+type SubscribeParams struct {
+	mcp.ParamsBase
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+	Delivery  Delivery        `json:"delivery"`
+	Cursor    *string         `json:"cursor,omitempty"`
+	// TTLMs is the lifetime in milliseconds the client asks for: absent for
+	// the server default, null for no expiry.
+	TTLMs json.RawMessage `json:"ttlMs,omitempty"`
+}
+
+type SubscribeResult struct {
+	mcp.ResultBase
+	ID            string  `json:"id"`
+	RefreshBefore *string `json:"refreshBefore"`
+	Cursor        *string `json:"cursor"`
+	Truncated     bool    `json:"truncated"`
+}
+
+type EmptyResult struct{ mcp.ResultBase }
+
+func rpcError(code int64, msg, reason string) error {
+	data, err := json.Marshal(map[string]string{"reason": reason})
+	if err != nil {
+		return err
+	}
+	return &jsonrpc.Error{Code: code, Message: msg, Data: data}
+}
+
+// callbackError is CallbackEndpointError from OpenAI's docs.
+const callbackError = -32015
+
+// check validates the event name and arguments. mail.received takes none.
+func check(name string, args json.RawMessage) error {
+	if name != Name {
+		return rpcError(jsonrpc.CodeInvalidParams, "unknown event "+strconv.Quote(name), "unknown_event")
+	}
+	if a := strings.TrimSpace(string(args)); a != "" && a != "null" {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(args, &m); err != nil || len(m) > 0 {
+			return rpcError(jsonrpc.CodeInvalidParams, Name+" takes no arguments", "invalid_arguments")
+		}
+	}
+	return nil
+}
+
+// subscriptionID is the same for the same callback URL, so a refresh
+// updates the subscription instead of adding one. There is one user and one
+// event without arguments, so the URL is the whole identity.
+func subscriptionID(callback string) string {
+	h := sha256.Sum256([]byte(Name + "\x00" + callback))
+	return "sub_" + hex.EncodeToString(h[:12])
+}
+
+func (e *Events) subscribe(ctx context.Context, _ *mcp.ServerSession, p *SubscribeParams) (*SubscribeResult, error) {
+	if err := check(p.Name, p.Arguments); err != nil {
+		return nil, err
+	}
+	if p.Delivery.Mode != "webhook" {
+		return nil, rpcError(jsonrpc.CodeInvalidParams, "only webhook delivery is supported", "unsupported_delivery")
+	}
+	if key, err := secretKey(p.Delivery.Secret); err != nil || len(key) < 24 || len(key) > 64 {
+		return nil, rpcError(jsonrpc.CodeInvalidParams, "secret must be whsec_ and the base64 of 24 to 64 bytes", "invalid_secret")
+	}
+	if err := checkURL(p.Delivery.URL); err != nil {
+		return nil, rpcError(jsonrpc.CodeInvalidParams, err.Error(), "invalid_url")
+	}
+	ttl, err := lifetime(p.TTLMs)
+	if err != nil {
+		return nil, rpcError(jsonrpc.CodeInvalidParams, err.Error(), "invalid_ttl")
+	}
+	sub := &subscription{ID: subscriptionID(p.Delivery.URL), URL: p.Delivery.URL, Secret: p.Delivery.Secret}
+	if err := e.verify(ctx, sub); err != nil {
+		reason := "challenge_failed"
+		if errors.Is(err, context.DeadlineExceeded) {
+			reason = "timeout"
+		}
+		return nil, rpcError(callbackError, "callback verification failed: "+err.Error(), reason)
+	}
+
+	res := &SubscribeResult{ID: sub.ID}
+	if ttl > 0 {
+		exp := time.Now().UTC().Add(ttl)
+		sub.Expires = &exp
+		s := exp.Format(time.RFC3339)
+		res.RefreshBefore = &s
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.state.Subscriptions[sub.ID] = sub
+	if err := e.saveLocked(); err != nil {
+		return nil, err
+	}
+	log.Printf("events: subscribed %s, expires %s", sub.ID, orNever(res.RefreshBefore))
+	return res, nil
+}
+
+// lifetime reads ttlMs: absent is the default, null is no expiry (0).
+// A shorter lifetime than asked for is never granted.
+func lifetime(raw json.RawMessage) (time.Duration, error) {
+	switch s := strings.TrimSpace(string(raw)); s {
+	case "":
+		return defaultTTL, nil
+	case "null":
+		return 0, nil
+	default:
+		ms, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || ms <= 0 {
+			return 0, fmt.Errorf("ttlMs must be a positive integer or null, not %s", s)
+		}
+		return time.Duration(ms) * time.Millisecond, nil
+	}
+}
+
+func orNever(s *string) string {
+	if s == nil {
+		return "never"
+	}
+	return *s
+}
+
+func (e *Events) unsubscribe(_ context.Context, _ *mcp.ServerSession, p *SubscribeParams) (*EmptyResult, error) {
+	if err := check(p.Name, p.Arguments); err != nil {
+		return nil, err
+	}
+	id := subscriptionID(p.Delivery.URL)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.state.Subscriptions[id]; !ok {
+		return &EmptyResult{}, nil
+	}
+	delete(e.state.Subscriptions, id)
+	if err := e.saveLocked(); err != nil {
+		return nil, err
+	}
+	log.Printf("events: unsubscribed %s", id)
+	return &EmptyResult{}, nil
+}
+
+// verify sends a fresh challenge to the callback, which must echo it.
+func (e *Events) verify(ctx context.Context, sub *subscription) error {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	challenge := base64.RawURLEncoding.EncodeToString(b)
+	body, err := json.Marshal(map[string]string{"type": "verification", "challenge": challenge})
+	if err != nil {
+		return err
+	}
+	status, resp, err := e.post(ctx, sub, "msg_verification_"+hex.EncodeToString(b[:8]), body)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status > 299 {
+		return fmt.Errorf("HTTP %d", status)
+	}
+	var echo struct {
+		Challenge string `json:"challenge"`
+	}
+	if err := json.Unmarshal(resp, &echo); err != nil || subtle.ConstantTimeCompare([]byte(echo.Challenge), []byte(challenge)) != 1 {
+		return errors.New("the callback did not echo the challenge")
+	}
+	return nil
+}
+
+// Last implements mail.Watcher.
+func (e *Events) Last() mail.ID {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	id, err := mail.ParseID(e.state.Last)
+	if err != nil {
+		return mail.ID{} // empty before the first start; Load checked the rest
+	}
+	return id
+}
+
+// Start implements mail.Watcher.
+func (e *Events) Start(last mail.ID) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.state.Last = last.String()
+	return e.saveLocked()
+}
+
+// envelope is the body of one delivery.
+type envelope struct {
+	EventID   string  `json:"eventId"`
+	Name      string  `json:"name"`
+	Timestamp string  `json:"timestamp"`
+	Data      payload `json:"data"`
+	Cursor    *string `json:"cursor"`
+}
+
+type payload struct {
+	ID      string `json:"id"`
+	From    string `json:"from"`
+	Subject string `json:"subject"`
+	Date    string `json:"date"`
+}
+
+// EventID is the event id of a mail. It comes from the full mail id, with
+// UIDVALIDITY, so a retry or a second report of the same mail after a crash
+// keeps it, and a new mail never reuses it.
+func EventID(id mail.ID) string {
+	return fmt.Sprintf("evt_%d_%d", id.UIDValidity, id.UID)
+}
+
+// Report implements mail.Watcher: it sends mail.received to every
+// subscription, then saves m as the last reported mail. A delivery that
+// still fails after its retries is logged and dropped.
+func (e *Events) Report(ctx context.Context, m mail.NewMail) error {
+	date := m.Date.Format(time.RFC3339)
+	body, err := json.Marshal(envelope{
+		EventID:   EventID(m.ID),
+		Name:      Name,
+		Timestamp: date,
+		Data:      payload{ID: m.ID.String(), From: m.From, Subject: m.Subject, Date: date},
+	})
+	if err != nil {
+		return err
+	}
+	if len(body) > maxBody {
+		return fmt.Errorf("event for %s is %d bytes, over %d", m.ID, len(body), maxBody)
+	}
+
+	e.mu.Lock()
+	now := time.Now()
+	var subs []subscription
+	for _, id := range slices.Sorted(maps.Keys(e.state.Subscriptions)) {
+		s := e.state.Subscriptions[id]
+		if s.Expires != nil && now.After(*s.Expires) {
+			log.Printf("events: %s expired", id)
+			delete(e.state.Subscriptions, id)
+			continue
+		}
+		subs = append(subs, *s)
+	}
+	e.mu.Unlock()
+
+	var gone []string
+	for _, s := range subs {
+		if e.deliver(ctx, &s, EventID(m.ID), body) {
+			gone = append(gone, s.ID)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err // not saved, so the mail is reported again after a restart
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, id := range gone {
+		delete(e.state.Subscriptions, id)
+	}
+	e.state.Last = m.ID.String()
+	return e.saveLocked()
+}
+
+// deliver posts one event with retries. It reports true when the callback
+// answered 410 Gone, so the subscription ends.
+func (e *Events) deliver(ctx context.Context, s *subscription, eventID string, body []byte) (gone bool) {
+	wait := e.retry
+	for attempt := 1; ; attempt++ {
+		status, _, err := e.post(ctx, s, eventID, body)
+		switch {
+		case err == nil && status >= 200 && status <= 299:
+			log.Printf("events: %s delivered to %s", eventID, s.ID)
+			return false
+		case status == http.StatusGone:
+			log.Printf("events: %s answered 410, removing it", s.ID)
+			return true
+		case status == http.StatusRequestEntityTooLarge:
+			log.Printf("events: %s answered 413 for %s, not retrying", s.ID, eventID)
+			return false
+		case err == nil:
+			err = fmt.Errorf("HTTP %d", status)
+		}
+		if attempt == 4 || ctx.Err() != nil {
+			log.Printf("events: %s to %s failed after %d attempts: %v", eventID, s.ID, attempt, err)
+			return false
+		}
+		log.Printf("events: %s to %s attempt %d: %v; retrying in %s", eventID, s.ID, attempt, err, wait)
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
+}
+
+// post sends a signed webhook request and returns the status and up to
+// 64 KiB of the response.
+func (e *Events) post(ctx context.Context, s *subscription, webhookID string, body []byte) (int, []byte, error) {
+	if err := checkURL(s.URL); err != nil {
+		return 0, nil, err
+	}
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	sig, err := sign(s.Secret, webhookID, ts, body)
+	if err != nil {
+		return 0, nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("webhook-id", webhookID)
+	req.Header.Set("webhook-timestamp", ts)
+	req.Header.Set("webhook-signature", sig)
+	req.Header.Set("X-MCP-Subscription-Id", s.ID)
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+		return resp.StatusCode, nil, errors.New("the callback redirects, which is not allowed")
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	return resp.StatusCode, b, err
+}
+
+// checkURL allows only https URLs without user info or fragment.
+func checkURL(s string) error {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return errors.New("callback url must be https, with a host and without user info or fragment")
+	}
+	return nil
+}
+
+func secretKey(secret string) ([]byte, error) {
+	rest, ok := strings.CutPrefix(secret, "whsec_")
+	if !ok {
+		return nil, errors.New("secret does not start with whsec_")
+	}
+	return base64.StdEncoding.Strict().DecodeString(rest)
+}
+
+// sign is the Standard Webhooks signature: v1, then the base64 of
+// HMAC-SHA256 over "<id>.<timestamp>.<body>".
+func sign(secret, id, ts string, body []byte) (string, error) {
+	key, err := secretKey(secret)
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(id + "." + ts + "."))
+	mac.Write(body)
+	return "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil)), nil
+}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/djosh34/simple-imap-mcp/internal/events"
 	"github.com/djosh34/simple-imap-mcp/internal/mail"
 )
 
@@ -29,13 +30,16 @@ const MaxResultBytes = 10<<20 - 64<<10
 
 type Server struct {
 	account            *mail.Account
+	events             *events.Events // nil: no MCP Events
 	maxAttachmentBytes int64
 	httpClient         *http.Client // downloads ChatGPT file attachments
 }
 
-func New(account *mail.Account, maxAttachmentBytes int64) *Server {
+// New returns the server. ev adds MCP Events for new mail; it may be nil.
+func New(account *mail.Account, ev *events.Events, maxAttachmentBytes int64) *Server {
 	return &Server{
 		account:            account,
+		events:             ev,
 		maxAttachmentBytes: maxAttachmentBytes,
 		httpClient: &http.Client{
 			Timeout: 60 * time.Second,
@@ -52,15 +56,21 @@ func New(account *mail.Account, maxAttachmentBytes int64) *Server {
 	}
 }
 
-// MCP returns a new MCP server with the four tools.
-func (s *Server) MCP() *mcp.Server {
+// MCP returns a new MCP server with the four tools, and the events methods
+// when the server has events.
+func (s *Server) MCP() (*mcp.Server, error) {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "simple-imap-mcp", Version: "0.1.0"}, nil)
 	srv.AddReceivingMiddleware(logCalls)
 	srv.AddTool(searchTool, s.search)
 	srv.AddTool(readTool, s.read)
 	srv.AddTool(sendTool, s.send)
 	srv.AddTool(updateTool, s.update)
-	return srv
+	if s.events != nil {
+		if err := s.events.Register(srv); err != nil {
+			return nil, err
+		}
+	}
+	return srv, nil
 }
 
 // logCalls logs each tool call's name, duration and outcome, never its arguments.
@@ -370,14 +380,26 @@ func (s *Server) send(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallT
 	if err != nil {
 		return errorResult(fmt.Errorf("not sent: %w", err)), nil
 	}
+	var res *mcp.CallToolResult
+	structured := sendOutput{MessageID: sent.MessageID, SentID: sent.SentID}
 	switch {
 	case sent.CopyErr != nil:
-		return textResult(fmt.Sprintf("Sent, message id %s. Saving the copy to Sent failed: %v. The mail did go out; do not send it again.", sent.MessageID, sent.CopyErr)), nil
+		structured.SentCopyError = sent.CopyErr.Error()
+		res = textResult(fmt.Sprintf("Sent, message id %s. Saving the copy to Sent failed: %v. The mail did go out; do not send it again.", sent.MessageID, sent.CopyErr))
 	case sent.SentID != "":
-		return textResult(fmt.Sprintf("Sent, message id %s. Copy saved as %s.", sent.MessageID, sent.SentID)), nil
+		res = textResult(fmt.Sprintf("Sent, message id %s. Copy saved as %s.", sent.MessageID, sent.SentID))
 	default:
-		return textResult(fmt.Sprintf("Sent, message id %s.", sent.MessageID)), nil
+		res = textResult(fmt.Sprintf("Sent, message id %s.", sent.MessageID))
 	}
+	res.StructuredContent = structured
+	return res, nil
+}
+
+// sendOutput is the result of send as JSON, which the CLI prints.
+type sendOutput struct {
+	MessageID     string `json:"message_id"`
+	SentID        string `json:"sent_id,omitempty"`
+	SentCopyError string `json:"sent_copy_error,omitempty"`
 }
 
 // download fetches one ChatGPT file and stops reading once the budget is spent.
