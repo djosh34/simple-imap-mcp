@@ -42,6 +42,9 @@ and can read the mail with `read`.
 - Subscriptions and the last reported mail are kept in `state_file`, so both
   survive a restart. Mail that arrives while the server is down is reported
   after the restart. Mail that was already in INBOX at the first start is not.
+- When INBOX gets a new UIDVALIDITY, all UIDs change and old and new mail
+  cannot be told apart, so the server starts again at the end of INBOX. Mail
+  that arrived between the reset and the reconnect is not reported.
 - A failed delivery is retried for about four minutes, then dropped.
 - Each event id comes from the mail id, so a retry keeps it. If the server
   stops between sending an event and saving the state, that mail is sent once

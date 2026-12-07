@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -229,5 +230,49 @@ func TestAdvertise(t *testing.T) {
 	}
 	if string(res.Capabilities["events"]) != "{}" {
 		t.Errorf("capabilities = %v", res.Capabilities)
+	}
+}
+
+// Unsubscribing while a delivery is being retried stops the retries.
+func TestUnsubscribeStopsRetries(t *testing.T) {
+	h := newHook(t, 500, 500, 500, 500, 500, 500, 500, 500)
+	e := load(t, filepath.Join(t.TempDir(), "state.json"), h.srv.Client())
+	e.retry = 100 * time.Millisecond
+	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- e.Report(context.Background(), newMail) }()
+	for len(h.got()) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := e.unsubscribe(context.Background(), nil, &SubscribeParams{Name: Name, Delivery: Delivery{Mode: "webhook", URL: h.srv.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.got()); n > 2 {
+		t.Errorf("%d attempts after unsubscribe", n)
+	}
+}
+
+// A huge subject is cut, so the event still goes out.
+func TestLongSubject(t *testing.T) {
+	h := newHook(t)
+	e := load(t, filepath.Join(t.TempDir(), "state.json"), h.srv.Client())
+	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	m := newMail
+	m.Subject = strings.Repeat("é", 300<<10)
+	if err := e.Report(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.got()) != 1 {
+		t.Errorf("delivered %d times", len(h.got()))
+	}
+	if got := clip(m.Subject); len(got) > maxField || !utf8.ValidString(got) {
+		t.Errorf("clip gave %d bytes", len(got))
 	}
 }

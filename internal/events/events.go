@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -42,8 +43,9 @@ const (
 	// defaultTTL is how long a subscription lasts when the client asks for
 	// no lifetime. ChatGPT refreshes it before then.
 	defaultTTL = 30 * 24 * time.Hour
-	// maxBody is OpenAI's limit for one delivery.
-	maxBody = 256 << 10
+	// maxField caps from and subject, so an event stays far below OpenAI's
+	// 256 KiB limit for one delivery.
+	maxField = 1000
 )
 
 // Events holds the subscriptions and the last reported mail.
@@ -396,34 +398,21 @@ func (e *Events) Report(ctx context.Context, m mail.NewMail) error {
 		EventID:   EventID(m.ID),
 		Name:      Name,
 		Timestamp: m.Received.Format(time.RFC3339),
-		Data:      payload{ID: m.ID.String(), From: m.From, Subject: m.Subject, Date: m.Date.Format(time.RFC3339)},
+		Data:      payload{ID: m.ID.String(), From: clip(m.From), Subject: clip(m.Subject), Date: m.Date.Format(time.RFC3339)},
 	})
 	if err != nil {
 		return err
 	}
-	if len(body) > maxBody {
-		return fmt.Errorf("event for %s is %d bytes, over %d", m.ID, len(body), maxBody)
-	}
 
 	e.mu.Lock()
-	now := time.Now()
-	var subs []subscription
+	var subs []*subscription
 	for _, id := range slices.Sorted(maps.Keys(e.state.Subscriptions)) {
-		s := e.state.Subscriptions[id]
-		if s.Expires != nil && now.After(*s.Expires) {
-			log.Printf("events: %s expired", id)
-			delete(e.state.Subscriptions, id)
-			continue
-		}
-		subs = append(subs, *s)
+		subs = append(subs, e.state.Subscriptions[id])
 	}
 	e.mu.Unlock()
 
-	var gone []string
 	for _, s := range subs {
-		if e.deliver(ctx, &s, EventID(m.ID), body) {
-			gone = append(gone, s.ID)
-		}
+		e.deliver(ctx, s, EventID(m.ID), body)
 	}
 	if err := ctx.Err(); err != nil {
 		return err // not saved, so the mail is reported again after a restart
@@ -431,36 +420,68 @@ func (e *Events) Report(ctx context.Context, m mail.NewMail) error {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for _, id := range gone {
-		delete(e.state.Subscriptions, id)
-	}
 	e.state.Last = last{m.ID.UIDValidity, m.ID.UID}
 	return e.saveLocked()
 }
 
+// clip cuts s to at most maxField bytes, on a character boundary.
+func clip(s string) string {
+	if len(s) <= maxField {
+		return s
+	}
+	s = s[:maxField]
+	for !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// current reports whether s is still stored and not expired. It removes an
+// expired subscription. A refresh stores a new subscription, so an attempt
+// for the old one stops.
+func (e *Events) current(s *subscription) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state.Subscriptions[s.ID] != s {
+		return false
+	}
+	if s.Expires != nil && time.Now().After(*s.Expires) {
+		log.Printf("events: %s expired", s.ID)
+		delete(e.state.Subscriptions, s.ID)
+		return false
+	}
+	return true
+}
+
 // deliver posts one event, with up to 8 attempts spread over about four
-// minutes, so a short outage of the callback loses nothing. It reports true
-// when the callback answered 410 Gone, so the subscription ends.
-func (e *Events) deliver(ctx context.Context, s *subscription, eventID string, body []byte) (gone bool) {
+// minutes, so a short outage of the callback loses nothing. Before each
+// attempt it checks that the subscription is still current. A 410 Gone
+// ends the subscription; Report saves that.
+func (e *Events) deliver(ctx context.Context, s *subscription, eventID string, body []byte) {
 	wait := e.retry
-	for attempt := 1; ; attempt++ {
+	for attempt := 1; e.current(s); attempt++ {
 		status, _, err := e.post(ctx, s, eventID, body)
 		switch {
 		case err == nil && status >= 200 && status <= 299:
 			log.Printf("events: %s delivered to %s", eventID, s.ID)
-			return false
+			return
 		case status == http.StatusGone:
 			log.Printf("events: %s answered 410, removing it", s.ID)
-			return true
+			e.mu.Lock()
+			if e.state.Subscriptions[s.ID] == s {
+				delete(e.state.Subscriptions, s.ID)
+			}
+			e.mu.Unlock()
+			return
 		case status == http.StatusRequestEntityTooLarge:
 			log.Printf("events: %s answered 413 for %s, not retrying", s.ID, eventID)
-			return false
+			return
 		case err == nil:
 			err = fmt.Errorf("HTTP %d", status)
 		}
 		if attempt == 8 || ctx.Err() != nil {
 			log.Printf("events: %s to %s failed after %d attempts: %v", eventID, s.ID, attempt, err)
-			return false
+			return
 		}
 		log.Printf("events: %s to %s attempt %d: %v; retrying in %s", eventID, s.ID, attempt, err, wait)
 		select {

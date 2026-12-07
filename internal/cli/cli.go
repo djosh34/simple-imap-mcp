@@ -333,8 +333,12 @@ func call(ctx context.Context, server, tokenFile, tool string, args map[string]a
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "simple-imap-mcp-cli", Version: "0.1.0"}, nil)
 	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:             ep,
-		HTTPClient:           &http.Client{Transport: bearer{token}},
+		Endpoint: ep,
+		HTTPClient: &http.Client{
+			Transport: bearer{token},
+			// The token goes on every request, so never follow a redirect.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
