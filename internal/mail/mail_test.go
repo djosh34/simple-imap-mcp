@@ -1,8 +1,13 @@
 package mail
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/djosh34/simple-imap-mcp/internal/testmail"
 )
 
 func TestParseID(t *testing.T) {
@@ -64,6 +69,8 @@ func TestFirstSentences(t *testing.T) {
 		{"No end mark", "No end mark"},
 		{"Version 1.2 is out.\n\nGet it now. Bye.", "Version 1.2 is out. Get it now."},
 		{strings.Repeat("é", 500), strings.Repeat("é", 200) + "…"},
+		{strings.Repeat("a", 450) + ". no end", strings.Repeat("a", 450) + "."},
+		{strings.Repeat("\x80", 500), "…"},
 		{strings.Repeat("a", 300) + ". " + strings.Repeat("b", 300) + ". c.", strings.Repeat("a", 300) + ". " + strings.Repeat("b", 300) + "."},
 	} {
 		if got := firstSentences(tc.in, 2); got != tc.want {
@@ -86,5 +93,22 @@ func TestParsePrefersPlainText(t *testing.T) {
 	m.Plain = " \r\n"
 	if m.Text() != "html text" {
 		t.Errorf("empty text/plain: text %q, want the HTML as text", m.Text())
+	}
+}
+
+// When the server takes the mail but never answers, Send must not say
+// "not sent": the mail may be out.
+func TestSendUnsure(t *testing.T) {
+	env := testmail.Start(t, testmail.Options{HangAfterData: true})
+	a, err := New(env.Config(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err = a.Send(ctx, Outgoing{To: []string{"a@example.com"}, Subject: "x", Body: "x"})
+	var unsure *UnsureError
+	if !errors.As(err, &unsure) || !strings.HasPrefix(unsure.MessageID, "<") {
+		t.Fatalf("err = %v, want an UnsureError with the message id", err)
 	}
 }

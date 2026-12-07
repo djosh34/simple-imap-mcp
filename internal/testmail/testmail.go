@@ -42,6 +42,9 @@ type Env struct {
 	CAFile   string
 	User     *imapmemserver.User
 
+	hang bool
+	stop chan struct{} // closed when the test ends
+
 	mu        sync.Mutex
 	delivered [][]byte
 }
@@ -50,6 +53,9 @@ type Env struct {
 // IMAP4rev1 with MOVE and UIDPLUS.
 type Options struct {
 	Caps imap.CapSet
+	// HangAfterData makes the SMTP server take the whole mail and then never
+	// answer, as when a connection drops at the end of a send.
+	HangAfterData bool
 }
 
 // Start runs both servers until the test ends. The user has the mailboxes
@@ -82,7 +88,8 @@ func Start(t *testing.T, opts Options) *Env {
 	go func() { _ = imapSrv.Serve(imapLn) }() // returns when the listener closes
 	t.Cleanup(func() { _ = imapSrv.Close() })
 
-	env := &Env{IMAPAddr: imapLn.Addr().String(), CAFile: caFile, User: user}
+	env := &Env{IMAPAddr: imapLn.Addr().String(), CAFile: caFile, User: user, hang: opts.HangAfterData, stop: make(chan struct{})}
+	t.Cleanup(func() { close(env.stop) })
 	smtpSrv := smtp.NewServer(smtp.BackendFunc(func(*smtp.Conn) (smtp.Session, error) {
 		return &session{env: env}, nil
 	}))
@@ -162,6 +169,10 @@ func (s *session) Data(r io.Reader) error {
 	raw, err := io.ReadAll(r)
 	if err != nil {
 		return err
+	}
+	if s.env.hang {
+		<-s.env.stop
+		return errors.New("test over")
 	}
 	s.env.mu.Lock()
 	s.env.delivered = append(s.env.delivered, raw)

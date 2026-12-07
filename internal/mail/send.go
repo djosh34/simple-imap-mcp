@@ -56,7 +56,7 @@ func (e *UnsureError) Error() string {
 func (e *UnsureError) Unwrap() error { return e.Err }
 
 // Send builds the mail, sends it over SMTP and saves a copy to the Sent
-// mailbox. An error means nothing was sent.
+// mailbox. An error means nothing was sent, except an *UnsureError.
 func (a *Account) Send(ctx context.Context, out Outgoing) (*Sent, error) {
 	if len(out.To) == 0 {
 		return nil, errors.New("to is empty")
