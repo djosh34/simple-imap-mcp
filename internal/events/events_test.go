@@ -313,3 +313,33 @@ func TestRefreshKeepsRetries(t *testing.T) {
 		t.Errorf("%d attempts, want 3 (two failures, then success)", len(got))
 	}
 }
+
+// A client error other than 408 and 429 is not retried, and a failing
+// subscription does not hold up a working one.
+func TestNoRetryOnClientError(t *testing.T) {
+	bad := newHook(t, 404, 404, 404)
+	good := newHook(t)
+	path := filepath.Join(t.TempDir(), "state.json")
+	e := load(t, path, bad.srv.Client())
+	if _, err := e.subscribe(context.Background(), nil, params(bad.srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	e.client = good.srv.Client()
+	if _, err := e.subscribe(context.Background(), nil, params(good.srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	// Both test servers use the same test CA, so one client serves both.
+	if err := e.Report(context.Background(), newMail); err != nil {
+		t.Fatal(err)
+	}
+	if len(bad.got()) != 1 || len(good.got()) != 1 {
+		t.Errorf("attempts: failing %d, working %d; want 1 each", len(bad.got()), len(good.got()))
+	}
+}
+
+func TestClipInvalidUTF8(t *testing.T) {
+	s := "a\xff" + strings.Repeat("b", 2000)
+	if got := clip(s); len(got) != maxField || got[:2] != "a\xff" {
+		t.Errorf("clip kept %d bytes", len(got))
+	}
+}

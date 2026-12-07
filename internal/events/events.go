@@ -416,9 +416,12 @@ func (e *Events) Report(ctx context.Context, m mail.NewMail) error {
 	ids := slices.Sorted(maps.Keys(e.state.Subscriptions))
 	e.mu.Unlock()
 
+	// All subscriptions at once, so a failing one does not delay the others.
+	var wg sync.WaitGroup
 	for _, id := range ids {
-		e.deliver(ctx, id, EventID(m.ID), body)
+		wg.Go(func() { e.deliver(ctx, id, EventID(m.ID), body) })
 	}
+	wg.Wait()
 	if err := ctx.Err(); err != nil {
 		return err // not saved, so the mail is reported again after a restart
 	}
@@ -429,16 +432,16 @@ func (e *Events) Report(ctx context.Context, m mail.NewMail) error {
 	return e.saveLocked()
 }
 
-// clip cuts s to at most maxField bytes, on a character boundary.
+// clip cuts s to at most maxField bytes, before the start of a character.
 func clip(s string) string {
 	if len(s) <= maxField {
 		return s
 	}
-	s = s[:maxField]
-	for !utf8.ValidString(s) {
-		s = s[:len(s)-1]
+	n := maxField
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
-	return s
+	return s[:n]
 }
 
 // current returns the subscription stored as id, or nil when it was
@@ -457,6 +460,7 @@ func (e *Events) current(id string) *subscription {
 
 // deliver posts one event to subscription id, with up to 8 attempts spread
 // over about four minutes, so a short outage of the callback loses nothing.
+// Only network errors, 5xx, 408 and 429 are retried.
 // Each attempt uses the subscription as stored then: an unsubscribe stops
 // the retries, and a refresh, which keeps the id, makes them use the new
 // secret. A 410 Gone ends the subscription; Report saves that.
@@ -480,8 +484,9 @@ func (e *Events) deliver(ctx context.Context, id, eventID string, body []byte) {
 			}
 			e.mu.Unlock()
 			return
-		case status == http.StatusRequestEntityTooLarge:
-			log.Printf("events: %s answered 413 for %s, not retrying", s.ID, eventID)
+		case status >= 400 && status <= 499 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests:
+			// 413 and other client errors will not change on a retry.
+			log.Printf("events: %s answered %d for %s, not retrying", s.ID, status, eventID)
 			return
 		case err == nil:
 			err = fmt.Errorf("HTTP %d", status)
