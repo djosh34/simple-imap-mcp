@@ -5,10 +5,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"mime"
+	"mime/quotedprintable"
 	"net"
 	netmail "net/mail"
 	"net/smtp"
@@ -182,18 +185,24 @@ func (a *Account) build(to, cc []*mail.Address, out Outgoing, refs []string) (ra
 		return buf.Bytes(), msgID, nil
 	}
 
-	w, err := mail.CreateWriter(&buf, h)
+	// With attachments the parts are written with go-message's textproto
+	// writer, which writes each header as given. go-message's mail writer
+	// would refuse an attachment labelled with a charset other than UTF-8.
+	mw := gmtextproto.NewMultipartWriter(&buf)
+	h.SetContentType("multipart/mixed", map[string]string{"boundary": mw.Boundary()})
+	h.Set("MIME-Version", "1.0")
+	if err := gmtextproto.WriteHeader(&buf, h.Header.Header); err != nil {
+		return nil, "", err
+	}
+	tw, err := mw.CreatePart(textHeader.Header.Header)
 	if err != nil {
 		return nil, "", err
 	}
-	tw, err := w.CreateSingleInline(textHeader)
-	if err != nil {
+	qp := quotedprintable.NewWriter(tw)
+	if _, err := qp.Write([]byte(out.Body)); err != nil {
 		return nil, "", err
 	}
-	if _, err := tw.Write([]byte(out.Body)); err != nil {
-		return nil, "", err
-	}
-	if err := tw.Close(); err != nil {
+	if err := qp.Close(); err != nil {
 		return nil, "", err
 	}
 	for _, at := range out.Attachments {
@@ -202,24 +211,18 @@ func (a *Account) build(to, cc []*mail.Address, out Outgoing, refs []string) (ra
 		if err != nil {
 			typ, params = "application/octet-stream", nil
 		}
-		// go-message refuses to write a part labelled with a charset other
-		// than UTF-8. The bytes go out unchanged; only the label is dropped.
-		delete(params, "charset")
 		ah.SetContentType(typ, params)
 		ah.SetFilename(at.Name)
 		ah.Set("Content-Transfer-Encoding", "base64")
-		aw, err := w.CreateAttachment(ah)
+		aw, err := mw.CreatePart(ah.Header.Header)
 		if err != nil {
 			return nil, "", err
 		}
-		if _, err := aw.Write(at.Data); err != nil {
-			return nil, "", err
-		}
-		if err := aw.Close(); err != nil {
+		if err := writeBase64(aw, at.Data); err != nil {
 			return nil, "", err
 		}
 	}
-	if err := w.Close(); err != nil {
+	if err := mw.Close(); err != nil {
 		return nil, "", err
 	}
 	return buf.Bytes(), msgID, nil
@@ -325,4 +328,17 @@ func (a *Account) saveCopy(ctx context.Context, raw []byte) (string, error) {
 		return "", nil
 	}
 	return ID{Mailbox: mailbox, UIDValidity: data.UIDValidity, UID: data.UID}.String(), nil
+}
+
+// writeBase64 writes data as base64 in lines of 76 characters.
+func writeBase64(w io.Writer, data []byte) error {
+	enc := base64.StdEncoding.EncodeToString(data)
+	for len(enc) > 0 {
+		n := min(76, len(enc))
+		if _, err := io.WriteString(w, enc[:n]+"\r\n"); err != nil {
+			return err
+		}
+		enc = enc[n:]
+	}
+	return nil
 }

@@ -571,6 +571,7 @@ func TestSend25MBThroughListener(t *testing.T) {
 	if len(csv.Attachments) != 1 || string(csv.Attachments[0].Data) != "caf\xe9" || csv.Attachments[0].Type != "text/csv" {
 		t.Fatalf("csv attachment = %+v", csv.Attachments)
 	}
+	mustContain(t, string(env.Delivered()[0]), "Content-Type: text/csv; charset=iso-8859-1")
 
 	data := make([]byte, 25_000_000)
 	if _, err := rand.Read(data); err != nil {

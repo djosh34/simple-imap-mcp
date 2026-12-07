@@ -135,12 +135,15 @@ func TestSendReplyCodes(t *testing.T) {
 }
 
 func TestParseUnknownEncodingAndCharset(t *testing.T) {
-	raw := "Subject: x\r\nContent-Type: text/plain; charset=x-nonsense\r\nContent-Transfer-Encoding: x-nonsense\r\n\r\nabc\r\n"
-	m, err := Parse([]byte(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m.PlainErr == nil || m.Plain != "" {
-		t.Errorf("plain %q, err %v; want the encoding error", m.Plain, m.PlainErr)
+	for _, enc := range []string{"x-nonsense", "Base64 "} {
+		raw := "Subject: x\r\nContent-Type: text/plain; charset=x-nonsense\r\nContent-Transfer-Encoding: " + enc + "\r\n\r\nYWJj\r\n"
+		m, err := Parse([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad := enc == "x-nonsense"
+		if bad && (m.PlainErr == nil || m.Plain != "") || !bad && m.Plain != "abc" {
+			t.Errorf("encoding %q: plain %q, err %v", enc, m.Plain, m.PlainErr)
+		}
 	}
 }
