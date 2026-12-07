@@ -59,7 +59,7 @@ func (s *Server) Listen(ctx context.Context, addr, token string) error {
 }
 
 // Tunnel connects the MCP server to ChatGPT through the OpenAI Secure MCP
-// Tunnel, in memory, and runs until ctx ends or the tunnel stops.
+// Tunnel, in memory, and runs until ctx ends or the tunnel client stops.
 func (s *Server) Tunnel(ctx context.Context, tunnelID, key string) error {
 	serverSide, tunnelSide := mcp.NewInMemoryTransports()
 	ctx, cancel := context.WithCancel(ctx)
@@ -89,13 +89,15 @@ func (s *Server) Tunnel(ctx context.Context, tunnelID, key string) error {
 	if err := client.WaitUntilReady(ctx); err != nil {
 		return fmt.Errorf("tunnel: waiting for the first poll: %w", err)
 	}
-	log.Printf("tunnel: connected to tunnel %s", tunnelID)
+	log.Printf("tunnel: connected")
 
 	select {
 	case <-ctx.Done():
 		return nil
-	case <-client.Done():
-		return errors.New("tunnel: the tunnel client stopped")
+	case sig := <-client.Done():
+		// The tunnel client handles SIGINT and SIGTERM itself.
+		log.Printf("tunnel: stopped (%v)", sig)
+		return nil
 	case err := <-srvDone:
 		if err == nil || errors.Is(err, io.EOF) {
 			return errors.New("tunnel: the MCP session ended")

@@ -24,6 +24,7 @@ func TestLoad(t *testing.T) {
 	write(t, dir, "mail_password", "hunter2\n")
 	write(t, dir, "token", "tok\n")
 	write(t, dir, "tunnel_key", "sk-test\n")
+	write(t, dir, "tunnel_id", "tunnel_123\n")
 	yaml := strings.ReplaceAll(`
 listen: 127.0.0.1:8765
 token_file: DIR/token
@@ -42,14 +43,14 @@ smtp:
   from_address: me@example.com
   from_name: Me
 tunnel:
-  id: tunnel_123
+  id_file: DIR/tunnel_id
   key_file: DIR/tunnel_key
 `, "DIR", dir)
 	c, err := Load(write(t, dir, "config.yaml", yaml))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.IMAP.Password != "hunter2" || c.SMTP.Password != "hunter2" || c.Token != "tok" || c.Tunnel.Key != "sk-test" {
+	if c.IMAP.Password != "hunter2" || c.SMTP.Password != "hunter2" || c.Token != "tok" || c.Tunnel.Key != "sk-test" || c.Tunnel.ID != "tunnel_123" {
 		t.Errorf("secrets not read: %+v", c)
 	}
 	if c.MaxAttachmentBytes != DefaultMaxAttachmentBytes {
@@ -60,7 +61,7 @@ tunnel:
 		"unknown key":      yaml + "extra: 1\n",
 		"missing secret":   strings.ReplaceAll(yaml, "/token", "/nope"),
 		"missing trash":    strings.ReplaceAll(yaml, "  trash_mailbox: Trash\n", ""),
-		"nothing to serve": strings.ReplaceAll(strings.ReplaceAll(yaml, "listen: 127.0.0.1:8765\n", ""), "  id: tunnel_123\n", ""),
+		"nothing to serve": strings.ReplaceAll(strings.ReplaceAll(yaml, "listen: 127.0.0.1:8765\n", ""), "  id_file: "+dir+"/tunnel_id\n", ""),
 	} {
 		bad = strings.ReplaceAll(bad, "DIR", dir)
 		if _, err := Load(write(t, dir, "bad.yaml", bad)); err == nil {

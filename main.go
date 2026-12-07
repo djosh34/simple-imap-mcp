@@ -43,7 +43,8 @@ func run(configPath string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	// Run the listener and the tunnel side by side; the first error stops both.
+	// Run the listener and the tunnel side by side. When one ends, for any
+	// reason, the other is stopped too.
 	errs := make(chan error, 2)
 	running := 0
 	if cfg.Listen != "" {
@@ -58,8 +59,8 @@ func run(configPath string) error {
 	for range running {
 		if err := <-errs; err != nil && first == nil {
 			first = err
-			cancel()
 		}
+		cancel()
 	}
 	return first
 }

@@ -1,5 +1,6 @@
 // Package config reads the one YAML config file into one struct.
-// Secrets are never in the YAML; it only holds paths to files with the secret.
+// Secrets and the tunnel id are never in the YAML; it only holds paths to
+// files with them.
 package config
 
 import (
@@ -62,11 +63,12 @@ type SMTP struct {
 	Password string `yaml:"-"`
 }
 
-// Tunnel is the OpenAI Secure MCP Tunnel. Empty ID means no tunnel.
+// Tunnel is the OpenAI Secure MCP Tunnel. Empty IDFile means no tunnel.
 type Tunnel struct {
-	ID      string `yaml:"id"`
+	IDFile  string `yaml:"id_file"`
 	KeyFile string `yaml:"key_file"`
 
+	ID  string `yaml:"-"`
 	Key string `yaml:"-"`
 }
 
@@ -99,7 +101,10 @@ func Load(path string) (*Config, error) {
 			return nil, err
 		}
 	}
-	if c.Tunnel.ID != "" {
+	if c.Tunnel.IDFile != "" {
+		if c.Tunnel.ID, err = readSecret(c.Tunnel.IDFile); err != nil {
+			return nil, err
+		}
 		if c.Tunnel.Key, err = readSecret(c.Tunnel.KeyFile); err != nil {
 			return nil, err
 		}
@@ -131,14 +136,14 @@ func (c *Config) check() error {
 	if c.Listen != "" {
 		need("token_file", c.TokenFile)
 	}
-	if c.Tunnel.ID != "" {
+	if c.Tunnel.IDFile != "" {
 		need("tunnel.key_file", c.Tunnel.KeyFile)
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("missing %s", strings.Join(missing, ", "))
 	}
-	if c.Listen == "" && c.Tunnel.ID == "" {
-		return errors.New("set listen, tunnel.id or both, or nothing can reach the server")
+	if c.Listen == "" && c.Tunnel.IDFile == "" {
+		return errors.New("set listen, tunnel.id_file or both, or nothing can reach the server")
 	}
 	if c.MaxAttachmentBytes < 0 {
 		return errors.New("max_attachment_bytes must be positive")

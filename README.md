@@ -37,7 +37,8 @@ simple-imap-mcp -config /etc/simple-imap-mcp.yaml
 ```
 
 See [config.example.yaml](config.example.yaml) for every setting. Passwords,
-the listener token and the tunnel key are read from files.
+the listener token, the tunnel id and the tunnel key are read from files.
+The log says `tunnel: connected` once the tunnel client has reached OpenAI.
 
 ## Test
 
