@@ -1,0 +1,87 @@
+package config
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+)
+
+func write(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoad(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "mail_password", "hunter2\n")
+	write(t, dir, "token", "tok\n")
+	write(t, dir, "tunnel_key", "sk-test\n")
+	yaml := strings.ReplaceAll(`
+listen: 127.0.0.1:8765
+token_file: DIR/token
+imap:
+  host: imap.example.com
+  port: 993
+  username: me@example.com
+  password_file: DIR/mail_password
+  sent_mailbox: Sent
+  trash_mailbox: Trash
+smtp:
+  host: smtp.example.com
+  port: 465
+  username: me@example.com
+  password_file: DIR/mail_password
+  from_address: me@example.com
+  from_name: Me
+tunnel:
+  id: tunnel_123
+  key_file: DIR/tunnel_key
+`, "DIR", dir)
+	c, err := Load(write(t, dir, "config.yaml", yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.IMAP.Password != "hunter2" || c.SMTP.Password != "hunter2" || c.Token != "tok" || c.Tunnel.Key != "sk-test" {
+		t.Errorf("secrets not read: %+v", c)
+	}
+	if c.MaxAttachmentBytes != DefaultMaxAttachmentBytes {
+		t.Errorf("max_attachment_bytes = %d, want the default", c.MaxAttachmentBytes)
+	}
+
+	for name, bad := range map[string]string{
+		"unknown key":      yaml + "extra: 1\n",
+		"missing secret":   strings.ReplaceAll(yaml, "/token", "/nope"),
+		"missing trash":    strings.ReplaceAll(yaml, "  trash_mailbox: Trash\n", ""),
+		"nothing to serve": strings.ReplaceAll(strings.ReplaceAll(yaml, "listen: 127.0.0.1:8765\n", ""), "  id: tunnel_123\n", ""),
+	} {
+		bad = strings.ReplaceAll(bad, "DIR", dir)
+		if _, err := Load(write(t, dir, "bad.yaml", bad)); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+// The example config in the repo root uses only known keys and is complete.
+func TestExampleConfig(t *testing.T) {
+	b, err := os.ReadFile("../../config.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c Config
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&c); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.check(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -49,12 +50,6 @@ func (p *textPicker) isText(mediaType string, attachment bool) bool {
 
 // Parse reads a full mail. Transfer encodings and charsets are decoded.
 func Parse(raw []byte) (*Message, error) {
-	return parse(raw, false)
-}
-
-// parse with partial set accepts a mail cut off after its first bytes, as
-// search fetches it: it returns what it got before the cut.
-func parse(raw []byte, partial bool) (*Message, error) {
 	r, err := mail.CreateReader(bytes.NewReader(raw))
 	if err != nil && !message.IsUnknownCharset(err) {
 		return nil, fmt.Errorf("parse mail: %w", err)
@@ -66,13 +61,10 @@ func parse(raw []byte, partial bool) (*Message, error) {
 		if errors.Is(err, io.EOF) {
 			break
 		}
+		// With an unknown charset the part is still there, undecoded.
 		if err != nil && !message.IsUnknownCharset(err) {
-			if partial {
-				break
-			}
 			return nil, fmt.Errorf("parse mail: %w", err)
 		}
-		data, readErr := io.ReadAll(p.Body)
 		var mediaType, name string
 		attachment := false
 		switch h := p.Header.(type) {
@@ -88,8 +80,9 @@ func parse(raw []byte, partial bool) (*Message, error) {
 		if mediaType == "" {
 			mediaType = "text/plain"
 		}
-		if readErr != nil && !partial {
-			return nil, fmt.Errorf("read part %s: %w", mediaType, readErr)
+		data, err := io.ReadAll(p.Body)
+		if err != nil {
+			return nil, fmt.Errorf("read part %s: %w", mediaType, err)
 		}
 		switch {
 		case !pick.isText(mediaType, attachment):
@@ -99,9 +92,6 @@ func parse(raw []byte, partial bool) (*Message, error) {
 		default:
 			m.HTML = string(data)
 		}
-		if readErr != nil {
-			break // partial mail: the cut was inside this part
-		}
 	}
 	return m, nil
 }
@@ -110,7 +100,7 @@ func parse(raw []byte, partial bool) (*Message, error) {
 // HTML part converted to text. Links are kept at full length.
 func (m *Message) Text() string {
 	if strings.TrimSpace(m.Plain) != "" {
-		return strings.TrimSpace(m.Plain)
+		return strings.TrimSpace(strings.ReplaceAll(m.Plain, "\r\n", "\n"))
 	}
 	if m.HTML != "" {
 		return HTMLToText(m.HTML)
@@ -206,28 +196,48 @@ func firstSentences(text string, n int) string {
 	return text[:end]
 }
 
-// countAttachments counts attachments from an IMAP BODYSTRUCTURE with the
-// same rule as Parse, so search and read agree.
-func countAttachments(bs imap.BodyStructure) int {
+// structure applies the rule of Parse to an IMAP BODYSTRUCTURE, so search
+// and read agree on what is text and what is an attachment.
+type structure struct {
+	plain, html *imap.BodyStructureSinglePart
+	plainPath   []int
+	htmlPath    []int
+	attachments int
+}
+
+func readStructure(bs imap.BodyStructure) structure {
+	var s structure
 	var pick textPicker
-	var count func(imap.BodyStructure) int
-	count = func(bs imap.BodyStructure) int {
-		switch p := bs.(type) {
-		case *imap.BodyStructureMultiPart:
-			n := 0
-			for _, c := range p.Children {
-				n += count(c)
-			}
-			return n
-		case *imap.BodyStructureSinglePart:
-			d := p.Disposition()
-			attachment := d != nil && strings.EqualFold(d.Value, "attachment")
-			if pick.isText(strings.ToLower(p.MediaType()), attachment) {
-				return 0
-			}
-			return 1
+	bs.Walk(func(path []int, part imap.BodyStructure) bool {
+		p, ok := part.(*imap.BodyStructureSinglePart)
+		if !ok {
+			return true // a multipart: walk into its children
 		}
-		return 0
+		d := p.Disposition()
+		attachment := d != nil && strings.EqualFold(d.Value, "attachment")
+		switch {
+		case !pick.isText(p.MediaType(), attachment):
+			s.attachments++
+		case p.MediaType() == "text/plain":
+			s.plain, s.plainPath = p, slices.Clone(path)
+		default:
+			s.html, s.htmlPath = p, slices.Clone(path)
+		}
+		return false
+	})
+	return s
+}
+
+// decodePart decodes the body of one part fetched by its section path, with
+// the transfer encoding and charset that BODYSTRUCTURE gives for it.
+func decodePart(p *imap.BodyStructureSinglePart, body []byte) (string, error) {
+	var h message.Header
+	h.SetContentType(p.MediaType(), p.Params)
+	h.Set("Content-Transfer-Encoding", p.Encoding)
+	e, err := message.New(h, bytes.NewReader(body))
+	if err != nil && !message.IsUnknownCharset(err) {
+		return "", err
 	}
-	return count(bs)
+	b, err := io.ReadAll(e.Body)
+	return string(b), err
 }

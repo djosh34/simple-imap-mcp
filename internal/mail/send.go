@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -16,7 +17,9 @@ import (
 	"time"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-message"
 	"github.com/emersion/go-message/mail"
+	"github.com/emersion/go-message/textproto"
 )
 
 // Outgoing is a plain-text mail to send.
@@ -104,15 +107,16 @@ func (a *Account) references(ctx context.Context, id ID) ([]string, error) {
 	if len(msgs) == 0 {
 		return nil, fmt.Errorf("no mail with id %s to reply to", id)
 	}
-	m, err := Parse(msgs[0].FindBodySection(section))
+	th, err := textproto.ReadHeader(bufio.NewReader(bytes.NewReader(msgs[0].FindBodySection(section))))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse header of %s: %w", id, err)
 	}
-	refs, err := m.Header.MsgIDList("References")
+	h := mail.Header{Header: message.Header{Header: th}}
+	refs, err := h.MsgIDList("References")
 	if err != nil {
 		refs = nil // a broken References header is dropped, not fatal
 	}
-	orig, err := m.Header.MessageID()
+	orig, err := h.MessageID()
 	if err != nil || orig == "" {
 		return nil, fmt.Errorf("mail %s has no Message-ID to reply to", id)
 	}

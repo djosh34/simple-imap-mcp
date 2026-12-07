@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 )
 
 // Query holds the search filters. Empty fields match everything.
@@ -34,9 +35,6 @@ type Row struct {
 	Snippet     string `json:"snippet"`
 }
 
-// snippetBytes is how much of each mail search fetches for the snippet.
-const snippetBytes = 64 << 10
-
 // Search returns matching mail, newest first by UID. It never marks mail read.
 func (a *Account) Search(ctx context.Context, q Query) ([]Row, error) {
 	c, done, err := a.connect(ctx)
@@ -62,51 +60,103 @@ func (a *Account) Search(ctx context.Context, q Query) ([]Row, error) {
 		return []Row{}, nil
 	}
 
-	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Offset: 0, Size: snippetBytes}}
 	msgs, err := c.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{
 		UID:           true,
 		Flags:         true,
 		Envelope:      true,
 		InternalDate:  true,
 		BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
-		BodySection:   []*imap.FetchItemBodySection{section},
 	}).Collect()
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", err)
 	}
-	byUID := make(map[imap.UID]Row, len(msgs))
+	byUID := make(map[imap.UID]*imapclient.FetchMessageBuffer, len(msgs))
 	for _, m := range msgs {
-		id := ID{Mailbox: q.Mailbox, UIDValidity: sel.UIDValidity, UID: m.UID}
-		row := Row{ID: id.String(), Unread: !slices.Contains(m.Flags, imap.FlagSeen)}
-		date := m.InternalDate
-		if m.Envelope != nil {
-			row.Subject = m.Envelope.Subject
-			if len(m.Envelope.From) > 0 {
-				f := m.Envelope.From[0]
-				row.From = formatAddress(f.Name, f.Addr())
-			}
-			if !m.Envelope.Date.IsZero() {
-				date = m.Envelope.Date
-			}
-		}
-		row.Date = date.Format(time.RFC3339)
-		if m.BodyStructure != nil {
-			row.Attachments = countAttachments(m.BodyStructure)
-		}
-		// The fetched bytes are cut off after snippetBytes, so a parse error
-		// only means less text for the snippet.
-		if parsed, err := parse(m.FindBodySection(section), true); err == nil {
-			row.Snippet = firstSentences(parsed.Text(), 2)
-		}
-		byUID[m.UID] = row
+		byUID[m.UID] = m
 	}
-	rows := make([]Row, 0, len(uids))
+
+	// Fetch the text parts of each mail for its snippet. The commands are
+	// sent all at once and their answers read after.
+	type pending struct {
+		s     structure
+		fetch *imapclient.FetchCommand
+	}
+	var rows []Row
+	var texts []pending
 	for _, uid := range uids {
-		if row, ok := byUID[uid]; ok {
-			rows = append(rows, row)
+		m, ok := byUID[uid]
+		if !ok {
+			continue // expunged since the search
 		}
+		rows = append(rows, row(ID{Mailbox: q.Mailbox, UIDValidity: sel.UIDValidity, UID: uid}, m))
+		var s structure
+		if m.BodyStructure != nil {
+			s = readStructure(m.BodyStructure)
+		}
+		rows[len(rows)-1].Attachments = s.attachments
+		var sections []*imap.FetchItemBodySection
+		for _, path := range [][]int{s.plainPath, s.htmlPath} {
+			if path != nil {
+				sections = append(sections, &imap.FetchItemBodySection{Part: path, Peek: true})
+			}
+		}
+		texts = append(texts, pending{s, c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: sections})})
+	}
+	for i, p := range texts {
+		got, err := p.fetch.Collect()
+		if err != nil {
+			return nil, fmt.Errorf("fetch text: %w", err)
+		}
+		if len(got) == 0 {
+			continue
+		}
+		text, err := snippetText(p.s, got[0])
+		if err != nil {
+			text = fmt.Sprintf("(text not readable: %v)", err)
+		}
+		rows[i].Snippet = firstSentences(text, 2)
+	}
+	if rows == nil {
+		rows = []Row{}
 	}
 	return rows, nil
+}
+
+func row(id ID, m *imapclient.FetchMessageBuffer) Row {
+	r := Row{ID: id.String(), Unread: !slices.Contains(m.Flags, imap.FlagSeen)}
+	date := m.InternalDate
+	if m.Envelope != nil {
+		r.Subject = m.Envelope.Subject
+		if len(m.Envelope.From) > 0 {
+			f := m.Envelope.From[0]
+			r.From = formatAddress(f.Name, f.Addr())
+		}
+		if !m.Envelope.Date.IsZero() {
+			date = m.Envelope.Date
+		}
+	}
+	r.Date = date.Format(time.RFC3339)
+	return r
+}
+
+// snippetText is the text of a mail as Message.Text gives it, from the
+// fetched text parts.
+func snippetText(s structure, m *imapclient.FetchMessageBuffer) (string, error) {
+	var msg Message
+	var err error
+	if s.plain != nil {
+		body := m.FindBodySection(&imap.FetchItemBodySection{Part: s.plainPath, Peek: true})
+		if msg.Plain, err = decodePart(s.plain, body); err != nil {
+			return "", err
+		}
+	}
+	if s.html != nil {
+		body := m.FindBodySection(&imap.FetchItemBodySection{Part: s.htmlPath, Peek: true})
+		if msg.HTML, err = decodePart(s.html, body); err != nil {
+			return "", err
+		}
+	}
+	return msg.Text(), nil
 }
 
 func criteria(q Query) *imap.SearchCriteria {
