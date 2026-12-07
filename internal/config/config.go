@@ -42,7 +42,7 @@ type IMAP struct {
 	// CAFile is an optional PEM file with the CA that signed the server
 	// certificate. Empty means the system roots.
 	CAFile string `yaml:"ca_file"`
-	// SentMailbox gets a copy of every sent mail. Empty means no copy.
+	// SentMailbox gets a copy of every sent mail.
 	SentMailbox string `yaml:"sent_mailbox"`
 	// TrashMailbox is where delete moves mail to.
 	TrashMailbox string `yaml:"trash_mailbox"`
@@ -122,6 +122,7 @@ func (c *Config) check() error {
 	need("imap.host", c.IMAP.Host)
 	need("imap.username", c.IMAP.Username)
 	need("imap.password_file", c.IMAP.PasswordFile)
+	need("imap.sent_mailbox", c.IMAP.SentMailbox)
 	need("imap.trash_mailbox", c.IMAP.TrashMailbox)
 	need("smtp.host", c.SMTP.Host)
 	need("smtp.username", c.SMTP.Username)

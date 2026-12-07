@@ -43,18 +43,23 @@ func (s *Server) Handler(token string) http.Handler {
 // Listen serves Handler on addr until ctx ends.
 func (s *Server) Listen(ctx context.Context, addr, token string) error {
 	hs := &http.Server{Addr: addr, Handler: s.Handler(token), ReadHeaderTimeout: 10 * time.Second}
+	shutdownDone := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer close(shutdownDone)
+		// Let calls in progress, such as a send, finish for a few seconds.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		if err := hs.Shutdown(shutdownCtx); err != nil {
 			log.Printf("listener shutdown: %v", err)
 		}
 	})
-	defer stop()
 	log.Printf("listening on http://%s/mcp", addr)
-	if err := hs.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	err := hs.ListenAndServe()
+	if !errors.Is(err, http.ErrServerClosed) {
+		stop()
 		return fmt.Errorf("listener: %w", err)
 	}
+	<-shutdownDone
 	return nil
 }
 

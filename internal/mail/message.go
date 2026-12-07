@@ -19,10 +19,15 @@ import (
 
 // Message is a parsed mail. The text is the first inline text/plain and the
 // first inline text/html part; every other leaf part is an attachment.
+//
+// A part that does not decode, such as broken base64, keeps its error in
+// PlainErr, HTMLErr or Attachment.Err, so the other parts stay readable.
 type Message struct {
 	Header      mail.Header
 	Plain       string
 	HTML        string
+	PlainErr    error
+	HTMLErr     error
 	Attachments []Attachment
 }
 
@@ -30,6 +35,7 @@ type Attachment struct {
 	Name string
 	Type string
 	Data []byte
+	Err  error
 }
 
 // textPicker applies the rule above while walking the parts in order.
@@ -103,16 +109,17 @@ func (m *Message) addPart(h textproto.Header, body io.Reader, pick *textPicker) 
 	}
 	data, err := io.ReadAll(e.Body)
 	if err != nil {
-		return fmt.Errorf("read part %s: %w", mediaType, err)
+		data = nil
+		err = fmt.Errorf("decode %s part: %w", mediaType, err)
 	}
 	switch {
 	case !isText:
 		name, _ := (&mail.AttachmentHeader{Header: header}).Filename()
-		m.Attachments = append(m.Attachments, Attachment{Name: name, Type: mediaType, Data: data})
+		m.Attachments = append(m.Attachments, Attachment{Name: name, Type: mediaType, Data: data, Err: err})
 	case mediaType == "text/plain":
-		m.Plain = string(data)
+		m.Plain, m.PlainErr = string(data), err
 	default:
-		m.HTML = string(data)
+		m.HTML, m.HTMLErr = string(data), err
 	}
 	return nil
 }
@@ -125,6 +132,9 @@ func (m *Message) Text() string {
 	}
 	if m.HTML != "" {
 		return HTMLToText(m.HTML)
+	}
+	if err := errors.Join(m.PlainErr, m.HTMLErr); err != nil {
+		return "(the text could not be decoded: " + err.Error() + ")"
 	}
 	return ""
 }
@@ -155,6 +165,10 @@ func (m *Message) Clean(id ID) string {
 	} else {
 		b.WriteString("attachments (read one with attachment=N):\n")
 		for i, a := range m.Attachments {
+			if a.Err != nil {
+				fmt.Fprintf(&b, "  %d. %s  %s  could not be decoded: %v\n", i+1, a.Name, a.Type, a.Err)
+				continue
+			}
 			fmt.Fprintf(&b, "  %d. %s  %s  %d bytes\n", i+1, a.Name, a.Type, len(a.Data))
 		}
 	}
@@ -255,9 +269,12 @@ func decodePart(p *imap.BodyStructureSinglePart, body []byte) (string, error) {
 	h.SetContentType(p.MediaType(), p.Params)
 	h.Set("Content-Transfer-Encoding", p.Encoding)
 	e, err := message.New(h, bytes.NewReader(body))
-	if err != nil && !message.IsUnknownCharset(err) {
+	if err != nil && !message.IsUnknownCharset(err) && !message.IsUnknownEncoding(err) {
 		return "", err
 	}
 	b, err := io.ReadAll(e.Body)
-	return string(b), err
+	if err != nil {
+		return "", fmt.Errorf("decode %s part: %w", p.MediaType(), err)
+	}
+	return string(b), nil
 }

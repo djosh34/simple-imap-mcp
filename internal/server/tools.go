@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -197,6 +198,9 @@ func (s *Server) read(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallT
 	case in.Attachment > 0:
 		return limited(attachmentResult(id, m, in.Attachment))
 	case in.Format == "html":
+		if m.HTMLErr != nil {
+			return errorResult(fmt.Errorf("mail %s: %w", id, m.HTMLErr)), nil
+		}
 		if m.HTML == "" {
 			return errorResult(fmt.Errorf("mail %s has no HTML part", id)), nil
 		}
@@ -223,6 +227,9 @@ func attachmentResult(id mail.ID, m *mail.Message, n int) (*mcp.CallToolResult, 
 		return errorResult(fmt.Errorf("mail %s has %d attachments", id, len(m.Attachments))), nil
 	}
 	a := m.Attachments[n-1]
+	if a.Err != nil {
+		return errorResult(fmt.Errorf("attachment %d of mail %s: %w", n, id, a.Err)), nil
+	}
 	label := &mcp.TextContent{Text: fmt.Sprintf("Attachment %d of mail %s: %s (%s, %d bytes)", n, id, a.Name, a.Type, len(a.Data))}
 	var body mcp.Content
 	if strings.HasPrefix(a.Type, "image/") {
@@ -345,7 +352,7 @@ func (s *Server) send(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallT
 		if budget < 0 {
 			return errorResult(fmt.Errorf("attachments are over the %d byte limit per send", s.maxAttachmentBytes)), nil
 		}
-		out.Attachments = append(out.Attachments, mail.Attachment{Name: f.FileName, Type: orDefault(f.MimeType, "application/octet-stream"), Data: f.Content})
+		out.Attachments = append(out.Attachments, mail.Attachment{Name: f.FileName, Type: mediaType(f.MimeType), Data: f.Content})
 	}
 	for i, f := range in.Attachments {
 		a, err := s.download(ctx, f, i+1, &budget)
@@ -407,7 +414,7 @@ func (s *Server) download(ctx context.Context, f fileParam, n int, budget *int64
 	}
 	*budget -= int64(len(data))
 	name := orDefault(f.FileName, "attachment-"+strconv.Itoa(n))
-	typ := orDefault(f.MimeType, orDefault(resp.Header.Get("Content-Type"), "application/octet-stream"))
+	typ := mediaType(orDefault(f.MimeType, resp.Header.Get("Content-Type")))
 	return mail.Attachment{Name: name, Type: typ, Data: data}, nil
 }
 
@@ -492,6 +499,16 @@ func parseDate(field, s string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("%s must be YYYY-MM-DD, not %q", field, s)
 	}
 	return t, nil
+}
+
+// mediaType reduces a Content-Type such as "text/plain; charset=utf-8" to
+// its media type, or application/octet-stream when there is none.
+func mediaType(contentType string) string {
+	t, _, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.Contains(t, "/") {
+		return "application/octet-stream"
+	}
+	return t
 }
 
 func orDefault(s, def string) string {

@@ -131,6 +131,9 @@ func TestRealMailServer(t *testing.T) {
 	}
 	mustContain(t, ok(t, cs, "read", map[string]any{"id": row.ID, "format": "raw"}), "Subject: Real test")
 	att := call(t, cs, "read", map[string]any{"id": row.ID, "attachment": 1})
+	if att.IsError || len(att.Content) != 2 {
+		t.Fatalf("attachment: %s", text(att))
+	}
 	if ic, isImage := att.Content[1].(*mcp.ImageContent); !isImage || !bytes.Equal(ic.Data, png) {
 		t.Errorf("attachment = %#v", att.Content)
 	}

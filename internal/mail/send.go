@@ -96,9 +96,7 @@ func (a *Account) Send(ctx context.Context, out Outgoing) (*Sent, error) {
 		return nil, err
 	}
 
-	if a.cfg.IMAP.SentMailbox != "" {
-		sent.SentID, sent.CopyErr = a.saveCopy(ctx, raw)
-	}
+	sent.SentID, sent.CopyErr = a.saveCopy(ctx, raw)
 	return sent, nil
 }
 

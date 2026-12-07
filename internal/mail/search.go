@@ -110,11 +110,7 @@ func (a *Account) Search(ctx context.Context, q Query) ([]Row, error) {
 		if len(got) == 0 {
 			continue
 		}
-		text, err := snippetText(p.s, got[0])
-		if err != nil {
-			text = fmt.Sprintf("(text not readable: %v)", err)
-		}
-		rows[i].Snippet = firstSentences(text, 2)
+		rows[i].Snippet = firstSentences(snippetText(p.s, got[0]), 2)
 	}
 	if rows == nil {
 		rows = []Row{}
@@ -141,22 +137,17 @@ func row(id ID, m *imapclient.FetchMessageBuffer) Row {
 
 // snippetText is the text of a mail as Message.Text gives it, from the
 // fetched text parts.
-func snippetText(s structure, m *imapclient.FetchMessageBuffer) (string, error) {
+func snippetText(s structure, m *imapclient.FetchMessageBuffer) string {
 	var msg Message
-	var err error
 	if s.plain != nil {
 		body := m.FindBodySection(&imap.FetchItemBodySection{Part: s.plainPath, Peek: true})
-		if msg.Plain, err = decodePart(s.plain, body); err != nil {
-			return "", err
-		}
+		msg.Plain, msg.PlainErr = decodePart(s.plain, body)
 	}
 	if s.html != nil {
 		body := m.FindBodySection(&imap.FetchItemBodySection{Part: s.htmlPath, Peek: true})
-		if msg.HTML, err = decodePart(s.html, body); err != nil {
-			return "", err
-		}
+		msg.HTML, msg.HTMLErr = decodePart(s.html, body)
 	}
-	return msg.Text(), nil
+	return msg.Text()
 }
 
 func criteria(q Query) *imap.SearchCriteria {

@@ -24,8 +24,8 @@ type Moved struct {
 	To   string `json:"to,omitempty"`
 }
 
-// Update changes flags and moves mail. It first checks that every id exists,
-// so a typo changes nothing.
+// Update changes flags and moves mail. It first checks that every id and the
+// destination mailbox exist, so a typo in either changes nothing.
 func (a *Account) Update(ctx context.Context, ids []ID, ch Change) ([]Moved, error) {
 	if ch.Delete && ch.MoveTo != "" {
 		return nil, errors.New("set move_to or delete, not both")
@@ -44,6 +44,11 @@ func (a *Account) Update(ctx context.Context, ids []ID, ch Change) ([]Moved, err
 	}
 	defer done()
 
+	if dest != "" {
+		if _, err := c.Status(dest, &imap.StatusOptions{NumMessages: true}).Wait(); err != nil {
+			return nil, fmt.Errorf("mailbox %s: %w; nothing was changed", dest, err)
+		}
+	}
 	groups := groupByMailbox(ids)
 	for _, g := range groups {
 		if err := checkExist(c, g); err != nil {

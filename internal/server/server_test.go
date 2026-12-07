@@ -484,7 +484,7 @@ func TestSendDownloadsChatGPTFiles(t *testing.T) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Content-Type", "application/pdf")
+		w.Header().Set("Content-Type", "application/pdf; name=invoice.pdf")
 		_, _ = w.Write(file)
 	}))
 	defer files.Close()
@@ -501,7 +501,7 @@ func TestSendDownloadsChatGPTFiles(t *testing.T) {
 		"attachments": []map[string]any{{"download_url": files.URL + "/f?sig=ok", "file_id": "file_1", "file_name": "invoice.pdf"}},
 	})
 	raw := string(env.Delivered()[0])
-	mustContain(t, raw, `filename=invoice.pdf`, "application/pdf", base64.StdEncoding.EncodeToString(file))
+	mustContain(t, raw, `filename=invoice.pdf`, "Content-Type: application/pdf", base64.StdEncoding.EncodeToString(file))
 
 	// A second copy of the file is over the budget of one send.
 	twice := []map[string]any{
@@ -603,15 +603,15 @@ func TestUpdate(t *testing.T) {
 		{"ids": []string{"INBOX/1/3", "INBOX/1/1"}, "read": true}, // 1 was moved
 		{"ids": []string{"INBOX/1/3"}},
 		{"ids": []string{"INBOX/1/3"}, "move_to": "Archive", "delete": true},
-		{"ids": []string{"INBOX/1/3"}, "move_to": "NoSuchMailbox"},
+		{"ids": []string{"INBOX/1/3"}, "move_to": "NoSuchMailbox", "read": false},
 		{"ids": []string{}},
 	} {
 		if res := call(t, cs, "update", bad); !res.IsError {
 			t.Errorf("update %v: no error", bad)
 		}
 	}
-	if r := search(t, cs, map[string]any{"subject": "Two files"}); r.Count != 1 {
-		t.Error("a failed update moved mail")
+	if r := search(t, cs, map[string]any{"subject": "Two files"}); r.Count != 1 || r.Mails[0].Unread {
+		t.Errorf("a failed update changed mail: %+v", r)
 	}
 }
 
@@ -625,5 +625,22 @@ func TestUpdateWithoutMove(t *testing.T) {
 	}
 	if r := search(t, cs, nil); r.Count != 2 {
 		t.Errorf("INBOX: %+v", r)
+	}
+}
+
+// A part that does not decode leaves the rest of the mail readable.
+func TestBrokenPart(t *testing.T) {
+	env := testmail.Start(t, testmail.Options{})
+	raw := "From: a@example.com\r\nSubject: broken\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n" +
+		"--b\r\nContent-Type: text/plain\r\n\r\nThe plain text is fine. It has two sentences.\r\n" +
+		"--b\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\n!!!not base64!!!\r\n--b--\r\n"
+	env.Append(t, "INBOX", []byte(raw))
+	cs := connect(t, env.Config(t))
+	if r := search(t, cs, nil); r.Mails[0].Snippet != "The plain text is fine. It has two sentences." {
+		t.Errorf("snippet = %q", r.Mails[0].Snippet)
+	}
+	mustContain(t, ok(t, cs, "read", map[string]any{"id": "INBOX/1/1"}), "The plain text is fine.")
+	if res := call(t, cs, "read", map[string]any{"id": "INBOX/1/1", "format": "html"}); !res.IsError {
+		t.Error("format html of a broken HTML part: no error")
 	}
 }
