@@ -69,7 +69,9 @@ func TestFirstSentences(t *testing.T) {
 		{"No end mark", "No end mark"},
 		{"Version 1.2 is out.\n\nGet it now. Bye.", "Version 1.2 is out. Get it now."},
 		{strings.Repeat("é", 500), strings.Repeat("é", 200) + "…"},
-		{strings.Repeat("a", 450) + ". no end", strings.Repeat("a", 450) + "."},
+		{strings.Repeat("a", 450) + ". no end", strings.Repeat("a", 450) + ". no end"},
+		{strings.Repeat("a", 450) + ". " + strings.Repeat("b", 500), strings.Repeat("a", 450) + ". " + strings.Repeat("b", 399) + "…"},
+		{"One. Second without end", "One. Second without end"},
 		{strings.Repeat("\x80", 500), "…"},
 		{strings.Repeat("a", 300) + ". " + strings.Repeat("b", 300) + ". c.", strings.Repeat("a", 300) + ". " + strings.Repeat("b", 300) + "."},
 	} {

@@ -212,9 +212,9 @@ func formatAddress(name, addr string) string {
 	return name + " <" + addr + ">"
 }
 
-// firstSentences returns the first n sentences of text, or as many as it
-// has. Text with no sentence end at all is cut at 400 bytes, so a row never
-// holds a whole mail.
+// firstSentences returns the first n sentences of text. With fewer sentence
+// ends it returns the whole text, cut 400 bytes after the last sentence end,
+// so a row never holds a whole unpunctuated mail.
 func firstSentences(text string, n int) string {
 	text = strings.Join(strings.Fields(text), " ")
 	lastEnd := 0
@@ -223,14 +223,11 @@ func firstSentences(text string, n int) string {
 		if (c == '.' || c == '!' || c == '?') && (i+1 == len(text) || text[i+1] == ' ') {
 			lastEnd = i + 1
 			if n--; n == 0 {
-				break
+				return text[:lastEnd]
 			}
 		}
 	}
-	if lastEnd > 0 {
-		return text[:lastEnd]
-	}
-	const maxLen = 400
+	maxLen := lastEnd + 400
 	if len(text) <= maxLen {
 		return text
 	}
