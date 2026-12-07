@@ -1,0 +1,27 @@
+From: =?ISO-8859-1?Q?Fran=E7ois_M=FCller?= <francois@exemple.example>
+To: alex@example.com
+Date: Sun, 06 Dec 2026 11:02:33 +0100
+Subject: =?ISO-8859-1?Q?R=E9union_de_d=E9cembre_=E0_Z=FCrich?=
+Message-ID: <20261206110233.123@exemple.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="lat1"
+
+--lat1
+Content-Type: text/plain; charset=ISO-8859-1
+Content-Transfer-Encoding: quoted-printable
+
+Bonjour Alex,
+
+La r=E9union de d=E9cembre aura lieu =E0 Z=FCrich, salle =AB Gro=DFe Halle =BB.
+Co=FBt : 45 =80 par personne.
+
+Fran=E7ois
+
+--lat1
+Content-Type: text/html; charset=windows-1252
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><p>Bonjour Alex,</p><p>La r=E9union de d=E9cembre aura lieu =E0=
+ Z=FCrich, salle =AB&nbsp;Gro=DFe Halle&nbsp;=BB.<br>Co=FBt&nbsp;: 45 =80 p=
+ar personne =96 caf=E9 compris.</p><p>Fran=E7ois</p></body></html>
+--lat1--

@@ -1,0 +1,16 @@
+@maria-k commented on this pull request.
+
+In [cache/evict.go](https://codehost.example/acme/widget/pull/812#discussion_r1):
+
+>  	mu.Lock()
+>  	delete(c.items, k)
+
+This still races with Get when the TTL expires between the two calls. Could you:
+
+- hold the lock across the read and the delete, and
+
+- add a test with -race?
+
+—
+Reply to this email directly, [view it on CodeHost](https://codehost.example/acme/widget/pull/812#r1), or [unsubscribe](https://codehost.example/notifications/unsubscribe/AB12).
+You are receiving this because you authored the thread.

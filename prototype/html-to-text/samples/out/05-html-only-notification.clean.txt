@@ -1,0 +1,27 @@
+id: INBOX/<uid>
+from: "CodeHost" <notifications@codehost.example>
+reply_to: "CodeHost" <reply+AB12@reply.codehost.example>
+to: <alex@example.com>
+cc: 
+date: 2026-12-05T18:45:00+00:00
+subject: [acme/widget] Fix race in cache eviction (PR #812)
+message_id: <acme/widget/pull/812/c99@codehost.example>
+in_reply_to: <acme/widget/pull/812@codehost.example>
+attachments:
+
+@maria-k commented on this pull request.
+
+In [cache/evict.go](https://codehost.example/acme/widget/pull/812#discussion_r1):
+
+>  	mu.Lock()
+>  	delete(c.items, k)
+
+This still races with Get when the TTL expires between the two calls. Could you:
+
+- hold the lock across the read and the delete, and
+
+- add a test with -race?
+
+—
+Reply to this email directly, [view it on CodeHost](https://codehost.example/acme/widget/pull/812#r1), or [unsubscribe](https://codehost.example/notifications/unsubscribe/AB12).
+You are receiving this because you authored the thread.

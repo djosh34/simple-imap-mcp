@@ -1,0 +1,24 @@
+From: CodeHost <notifications@codehost.example>
+Reply-To: CodeHost <reply+AB12@reply.codehost.example>
+To: alex@example.com
+Date: Sat, 05 Dec 2026 18:45:00 +0000
+Subject: [acme/widget] Fix race in cache eviction (PR #812)
+Message-ID: <acme/widget/pull/812/c99@codehost.example>
+In-Reply-To: <acme/widget/pull/812@codehost.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: 7bit
+
+<p><b>@maria-k</b> commented on this pull request.</p>
+<hr>
+<p>In <a href="https://codehost.example/acme/widget/pull/812#discussion_r1">cache/evict.go</a>:</p>
+<pre style="color:#555"><code>&gt;  	mu.Lock()
+&gt;  	delete(c.items, k)
+</code></pre>
+<p>This still races with <code>Get</code> when the TTL expires between the two calls. Could you:</p>
+<ul>
+<li>hold the lock across the read and the delete, and</li>
+<li>add a test with <code>-race</code>?</li>
+</ul>
+<p style="font-size:small;color:#666">&mdash;<br>Reply to this email directly, <a href="https://codehost.example/acme/widget/pull/812#r1">view it on CodeHost</a>, or <a href="https://codehost.example/notifications/unsubscribe/AB12">unsubscribe</a>.<br>You are receiving this because you authored the thread.<img src="https://codehost.example/notifications/beacon/AB12.gif" height="1" width="1" alt="" /></p>
+<script type="application/ld+json">{"@context":"http://schema.org","@type":"EmailMessage"}</script>

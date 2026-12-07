@@ -1,0 +1,64 @@
+From: Jordan Blake <jordan.blake@contoso.example>
+To: Alex Chen <alex@example.com>
+Date: Fri, 04 Dec 2026 09:20:00 +0000
+Subject: RE: Contract renewal
+Message-ID: <AM0PR01MB1234ABCD@AM0PR01MB1234.eurprd01.prod.outlook.example>
+In-Reply-To: <x7@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="_rel_"; type="multipart/alternative"
+
+--_rel_
+Content-Type: multipart/alternative; boundary="_alt_"
+
+--_alt_
+Content-Type: text/plain; charset="us-ascii"
+
+Hi Alex,
+
+Attached is the signed renewal. Let me know if anything is missing.
+
+Kind regards,
+Jordan Blake
+Account Manager | Contoso
+
+From: Alex Chen <alex@example.com>
+Sent: Thursday, December 3, 2026 5:40 PM
+To: Jordan Blake <jordan.blake@contoso.example>
+Subject: Contract renewal
+
+Hi Jordan, could you send the signed renewal by Friday?
+
+--_alt_
+Content-Type: text/html; charset="us-ascii"
+Content-Transfer-Encoding: quoted-printable
+
+<html xmlns:o=3D"urn:schemas-microsoft-com:office:office"><head><meta http-=
+equiv=3D"Content-Type" content=3D"text/html; charset=3Dus-ascii"><style><!-=
+- p.MsoNormal{margin:0cm;font-size:11.0pt;font-family:"Calibri",sans-serif;=
+} --></style><!--[if gte mso 9]><xml><o:shapedefaults v:ext=3D"edit" spidm=
+ax=3D"1026" /></xml><![endif]--></head><body lang=3D"EN-US"><div class=3D"W=
+ordSection1"><p class=3D"MsoNormal">Hi Alex,<o:p></o:p></p><p class=3D"MsoN=
+ormal"><o:p>&nbsp;</o:p></p><p class=3D"MsoNormal">Attached is the signed r=
+enewal. Let me know if anything is missing.<o:p></o:p></p><p class=3D"MsoNo=
+rmal"><o:p>&nbsp;</o:p></p><p class=3D"MsoNormal">Kind regards,<o:p></o:p><=
+/p><p class=3D"MsoNormal"><b>Jordan Blake</b><o:p></o:p></p><p class=3D"Ms=
+oNormal">Account Manager | Contoso<o:p></o:p></p><p class=3D"MsoNormal"><im=
+g width=3D"120" height=3D"40" src=3D"cid:image001.png@01DB" alt=3D"Contoso =
+logo"><o:p></o:p></p><p class=3D"MsoNormal"><o:p>&nbsp;</o:p></p><div><div =
+style=3D"border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0cm 0cm 0=
+cm"><p class=3D"MsoNormal"><b>From:</b> Alex Chen &lt;alex@example.com&gt; =
+<br><b>Sent:</b> Thursday, December 3, 2026 5:40 PM<br><b>To:</b> Jordan B=
+lake &lt;jordan.blake@contoso.example&gt;<br><b>Subject:</b> Contract renew=
+al<o:p></o:p></p></div></div><p class=3D"MsoNormal"><o:p>&nbsp;</o:p></p><p=
+ class=3D"MsoNormal">Hi Jordan, could you send the signed renewal by Friday=
+?<o:p></o:p></p></div></body></html>
+--_alt_--
+
+--_rel_
+Content-Type: image/png; name="image001.png"
+Content-ID: <image001.png@01DB>
+Content-Disposition: inline; filename="image001.png"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==
+--_rel_--

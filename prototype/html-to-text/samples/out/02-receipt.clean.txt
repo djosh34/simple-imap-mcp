@@ -1,0 +1,25 @@
+id: INBOX/<uid>
+from: "Bookshop Receipts" <receipts@bookshop.example>
+reply_to: 
+to: <reader@example.com>
+cc: 
+date: 2026-12-02T14:31:07+01:00
+subject: Your receipt #10442
+message_id: <rcpt-10442@bookshop.example>
+in_reply_to: 
+attachments:
+  1. receipt-10442.pdf  application/pdf  82 B
+
+Thanks for your order!
+
+Order #10442 · 2 December 2026
+
+Item | Qty | Price
+The Pragmatic Programmer | 1 | €42.50
+Go in Action | 2 | €71.80
+Shipping | €4.95
+Total | €119.25
+
+Paid with Visa ending in 4242.
+
+Questions? Reply to this mail or see [our help pages](https://bookshop.example/help).

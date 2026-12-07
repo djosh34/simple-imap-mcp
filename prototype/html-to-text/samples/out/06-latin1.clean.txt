@@ -1,0 +1,17 @@
+id: INBOX/<uid>
+from: "François Müller" <francois@exemple.example>
+reply_to: 
+to: <alex@example.com>
+cc: 
+date: 2026-12-06T11:02:33+01:00
+subject: Réunion de décembre à Zürich
+message_id: <20261206110233.123@exemple.example>
+in_reply_to: 
+attachments:
+
+Bonjour Alex,
+
+La réunion de décembre aura lieu à Zürich, salle « Große Halle ».
+Coût : 45 € par personne.
+
+François

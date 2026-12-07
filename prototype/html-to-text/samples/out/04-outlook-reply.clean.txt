@@ -1,0 +1,26 @@
+id: INBOX/<uid>
+from: "Jordan Blake" <jordan.blake@contoso.example>
+reply_to: 
+to: "Alex Chen" <alex@example.com>
+cc: 
+date: 2026-12-04T09:20:00+00:00
+subject: RE: Contract renewal
+message_id: <AM0PR01MB1234ABCD@AM0PR01MB1234.eurprd01.prod.outlook.example>
+in_reply_to: <x7@example.com>
+attachments:
+  1. image001.png  image/png  70 B (inline)
+
+Hi Alex,
+
+Attached is the signed renewal. Let me know if anything is missing.
+
+Kind regards,
+Jordan Blake
+Account Manager | Contoso
+
+From: Alex Chen <alex@example.com>
+Sent: Thursday, December 3, 2026 5:40 PM
+To: Jordan Blake <jordan.blake@contoso.example>
+Subject: Contract renewal
+
+Hi Jordan, could you send the signed renewal by Friday?

@@ -1,0 +1,26 @@
+id: INBOX/<uid>
+from: "Sam Rivera" <sam.rivera@example.org>
+reply_to: 
+to: "Alex Chen" <alex@example.com>
+cc: "Priya N" <priya@example.net>
+date: 2026-12-03T10:12:44-08:00
+subject: Re: Planning the offsite
+message_id: <CAF9xQ1abc+def@mail.gmail.com>
+in_reply_to: <CAH2yy7zz9@mail.gmail.com>
+attachments:
+
+Sounds good. Thursday works for me, Friday does not.
+
+I booked the room: https://rooms.example.org/b/77
+
+Sam
+
+On Wed, Dec 2, 2026 at 4:03 PM Alex Chen <alex@example.com> wrote:
+
+> Hi both,
+>
+> Can we do the offsite on Thursday or Friday next week?
+> Agenda draft: https://docs.example.com/d/1
+>
+> Alex
+>

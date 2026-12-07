@@ -1,0 +1,34 @@
+id: INBOX/<uid>
+from: "Trailhead Outdoor Co." <news@trailhead.example>
+reply_to: <no-reply@trailhead.example>
+to: <reader@example.com>
+cc: 
+date: 2026-12-01T08:00:00+00:00
+subject: Winter sale ❄️ 30% off everything
+message_id: <nl-20261201.4471@mail.trailhead.example>
+in_reply_to: 
+attachments:
+
+[[image: Trailhead Outdoor Co.]](https://trailhead.example/?utm_source=nl) | [View in browser](https://trailhead.example/view?id=4471)
+
+Winter sale: 30% off everything
+
+Hi there,
+
+Gear up for the cold. Until Sunday every jacket, boot and tent is 30% off. Use code SNOW30 at checkout.
+
+[Shop the sale →](https://trailhead.example/sale?utm_campaign=winter)
+
+[image: Ridge down jacket]
+Ridge down jacket
+Was $220, now $154
+[Buy now](https://trailhead.example/p/ridge)
+
+Summit boot
+Was $180, now $126
+[Buy now](https://trailhead.example/p/summit)
+
+You get this mail because you signed up at trailhead.example.
+[Unsubscribe](https://trailhead.example/unsub?u=abc) · [Preferences](https://trailhead.example/prefs?u=abc)
+
+Trailhead Outdoor Co., 1 Pine Rd, Bend, OR 97701
