@@ -295,7 +295,9 @@ func (e *Events) subscribe(ctx context.Context, _ *mcp.ServerSession, p *Subscri
 	// another subscribe for the same URL ran during the verification.
 	old, had := e.state.Subscriptions[sub.ID]
 	sub.Created = now
-	if had && !old.expired(now) { // a refresh; an expired one is replaced by a new one
+	// A refresh, unless the old one has expired by now, also during the
+	// verification above; then this is a new subscription.
+	if had && !old.expired(time.Now()) {
 		sub.Created = old.Created
 		sub.OldSecret, sub.OldUntil = old.OldSecret, old.OldUntil
 		if old.Secret != sub.Secret {

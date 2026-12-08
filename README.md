@@ -46,7 +46,7 @@ and can read the mail with `read`.
   cannot be told apart, so the server starts again at the end of INBOX. Mail
   that arrived between the reset and the reconnect is not reported.
 - A failed delivery (network error, 5xx, 408 or 429) is retried for about
-  two minutes, then dropped. Mail is reported one after another, so while a
+  two minutes plus request time, then dropped. Mail is reported one after another, so while a
   callback keeps failing, later mail waits for those retries, also for the
   other subscriptions.
 - Each event id comes from the mail id, so a retry keeps it. If the server

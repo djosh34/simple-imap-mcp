@@ -33,6 +33,9 @@ type hook struct {
 	ids           []string // webhook-id of every event request
 	sigs          []string // webhook-signature of every event request
 	verifications int
+	// hold, when set, delays the answer to the first event request until
+	// it is closed.
+	hold chan struct{}
 }
 
 func newHook(t *testing.T, statuses ...int) *hook {
@@ -43,9 +46,9 @@ func newHook(t *testing.T, statuses ...int) *hook {
 			t.Error(err)
 		}
 		h.mu.Lock()
-		defer h.mu.Unlock()
 		if v.Type == "verification" {
 			h.verifications++
+			h.mu.Unlock()
 			if err := json.NewEncoder(w).Encode(map[string]string{"challenge": v.Challenge}); err != nil {
 				t.Error(err)
 			}
@@ -53,10 +56,19 @@ func newHook(t *testing.T, statuses ...int) *hook {
 		}
 		h.ids = append(h.ids, r.Header.Get("webhook-id"))
 		h.sigs = append(h.sigs, r.Header.Get("webhook-signature"))
+		status := http.StatusOK
 		if len(h.statuses) > 0 {
-			w.WriteHeader(h.statuses[0])
+			status = h.statuses[0]
 			h.statuses = h.statuses[1:]
 		}
+		hold := h.hold
+		if len(h.ids) == 1 && hold != nil {
+			h.mu.Unlock()
+			<-hold
+		} else {
+			h.mu.Unlock()
+		}
+		w.WriteHeader(status)
 	}))
 	t.Cleanup(h.srv.Close)
 	return h
@@ -378,8 +390,8 @@ func TestRefreshNewSecret(t *testing.T) {
 // retries, does not get the old mail.
 func TestResubscribeStopsOldRetries(t *testing.T) {
 	h := newHook(t, 500, 500, 500, 500, 500, 500, 500, 500)
+	h.hold = make(chan struct{})
 	e := load(t, filepath.Join(t.TempDir(), "state.json"), h.srv.Client())
-	e.retry = 300 * time.Millisecond
 	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err != nil {
 		t.Fatal(err)
 	}
@@ -388,12 +400,15 @@ func TestResubscribeStopsOldRetries(t *testing.T) {
 	for len(h.got()) == 0 {
 		time.Sleep(10 * time.Millisecond)
 	}
+	// The first attempt waits for its answer while the subscription is
+	// replaced.
 	if _, err := e.unsubscribe(context.Background(), nil, &SubscribeParams{Name: Name, Delivery: Delivery{Mode: "webhook", URL: h.srv.URL}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err != nil {
 		t.Fatal(err)
 	}
+	close(h.hold)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
