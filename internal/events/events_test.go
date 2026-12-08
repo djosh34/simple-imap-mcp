@@ -391,6 +391,8 @@ func TestRefreshNewSecret(t *testing.T) {
 func TestResubscribeStopsOldRetries(t *testing.T) {
 	h := newHook(t, 500, 500, 500, 500, 500, 500, 500, 500)
 	h.hold = make(chan struct{})
+	release := sync.OnceFunc(func() { close(h.hold) })
+	t.Cleanup(release) // runs before the hook closes, also when the test stops early
 	e := load(t, filepath.Join(t.TempDir(), "state.json"), h.srv.Client())
 	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err != nil {
 		t.Fatal(err)
@@ -408,7 +410,7 @@ func TestResubscribeStopsOldRetries(t *testing.T) {
 	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err != nil {
 		t.Fatal(err)
 	}
-	close(h.hold)
+	release()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
