@@ -31,6 +31,7 @@ smtp:
   starttls: false             # false: implicit TLS (465), true: STARTTLS (587)
   username: you@example.com
   password_file: /run/secrets/mail_password
+  # ca_file: /etc/ssl/my-ca.pem  # only for a server with a private CA
   from_address: you@example.com
   from_name: Your Name
 

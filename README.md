@@ -92,7 +92,7 @@ Run the image from ghcr (linux/amd64 and linux/arm64):
 docker pull ghcr.io/djosh34/simple-imap-mcp:v0.1.0
 ```
 
-Or install the binary with Go 1.27 or newer:
+Or install the binary with Go 1.27.2 or newer:
 
 ```sh
 go install github.com/djosh34/simple-imap-mcp@v0.1.0
@@ -110,7 +110,7 @@ one line. An unknown key is an error.
 | `listen` | one of `listen`, `tunnel.id_file` | Address of the HTTP listener for the CLI, for example `127.0.0.1:8765`. Leave it out to run without the listener. |
 | `token_file` | with `listen` | File with the token. Every request needs `Authorization: Bearer <token>`. |
 | `max_attachment_bytes` | no | Total size of all attachments of one send. Default 26214400 (25 MiB). |
-| `state_file` | with `tunnel` | Where the event subscriptions and the last mail reported as new are kept. Its directory must be writable. Without it there is no push on new mail. |
+| `state_file` | with `tunnel.id_file` | Where the event subscriptions and the last mail reported as new are kept. Its directory must be writable. Without it there is no push on new mail. |
 | `imap.host`, `imap.port` | yes | The IMAP server. Implicit TLS, usually port 993. |
 | `imap.username`, `imap.password_file` | yes | The IMAP login. |
 | `imap.ca_file` | no | PEM file with the CA of a server with a private CA. Default: the system CAs. |
@@ -143,8 +143,11 @@ docker run -d --name simple-imap-mcp --restart unless-stopped \
 Here the config has `state_file: /var/lib/simple-imap-mcp/state.json`, the
 secret paths under `/run/secrets/`, and `listen: 0.0.0.0:8765`, because inside
 the container the listener has to accept connections from outside it. `-p`
-then decides which host address it is reachable on. The secret files must be
-readable by the container user (uid 65532).
+then decides which host address it is reachable on; replace `10.0.0.5` with
+an address of your host, such as its VPN address. The secret files must be
+readable by the container user (uid 65532). Every path in the config is a
+path inside the container, so a PEM file for `imap.ca_file` or
+`smtp.ca_file` goes in the mounted secrets directory too.
 
 `docker logs simple-imap-mcp` shows `listening on ...` for the listener and
 `tunnel: connected` once the tunnel client has reached OpenAI. That can take
@@ -172,16 +175,18 @@ OpenAI's [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides
    [API keys](https://platform.openai.com/settings/organization/api-keys),
    create a key, choose **Restricted** and set only **Tunnels: Read + Use**.
    Put it in the file of `tunnel.key_file`. Do not use an admin key or a key
-   with all permissions. If you set an expiry, the server stops reaching
-   ChatGPT when it runs out.
+   with all permissions. The user or service account that owns the key also
+   needs Tunnels Read + Use for this tunnel, or the key gets a 403. If you
+   set an expiry, the server stops reaching ChatGPT when it runs out.
 3. **Start the server** and wait for `tunnel: connected` in the log. Run only
    one server per tunnel.
 4. **Add the server in ChatGPT** on the web: open
    [chatgpt.com/plugins](https://chatgpt.com/plugins), click **+**, then
    **Add custom MCP server**. Choose **Connection: Tunnel** and pick your
    tunnel, and **Authentication: No authentication**. Read the warning and
-   create it as a plugin. The plugin page lists the four tools and the
-   `mail.received` event. After a server update, rescan it there.
+   create it as a plugin, then install the plugin. The plugin page lists
+   the four tools and the `mail.received` event. After a server update,
+   rescan it there.
 
 Your own account needs Tunnels Read + Use to pick the tunnel. With **No
 authentication**, everyone who can use this plugin in your workspace can use
