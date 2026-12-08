@@ -21,7 +21,7 @@ imap:
   port: 993                   # implicit TLS
   username: you@example.com
   password_file: /run/secrets/mail_password
-  # ca_file: /etc/ssl/my-ca.pem  # only for a server with a private CA
+  # ca_file: /run/secrets/my-ca.pem  # only for a server with a private CA
   sent_mailbox: Sent          # gets a copy of every sent mail
   trash_mailbox: Trash        # where delete moves mail
 
@@ -31,7 +31,7 @@ smtp:
   starttls: false             # false: implicit TLS (465), true: STARTTLS (587)
   username: you@example.com
   password_file: /run/secrets/mail_password
-  # ca_file: /etc/ssl/my-ca.pem  # only for a server with a private CA
+  # ca_file: /run/secrets/my-ca.pem  # only for a server with a private CA
   from_address: you@example.com
   from_name: Your Name
 
