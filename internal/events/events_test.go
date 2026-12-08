@@ -379,7 +379,7 @@ func TestRefreshNewSecret(t *testing.T) {
 func TestResubscribeStopsOldRetries(t *testing.T) {
 	h := newHook(t, 500, 500, 500, 500, 500, 500, 500, 500)
 	e := load(t, filepath.Join(t.TempDir(), "state.json"), h.srv.Client())
-	e.retry = 100 * time.Millisecond
+	e.retry = 300 * time.Millisecond
 	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err != nil {
 		t.Fatal(err)
 	}
@@ -397,8 +397,8 @@ func TestResubscribeStopsOldRetries(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if n := len(h.got()); n > 2 {
-		t.Errorf("%d attempts; the new subscription got the old mail", n)
+	if n := len(h.got()); n != 1 {
+		t.Errorf("%d attempts, want 1: the new subscription got the old mail", n)
 	}
 }
 
@@ -409,5 +409,8 @@ func TestClipBoundary(t *testing.T) {
 	}
 	if got := clip(strings.Repeat("a", maxField-1) + "é" + "rest"); got != strings.Repeat("a", maxField-1) {
 		t.Errorf("character across the cut: kept %d bytes", len(got))
+	}
+	if got := clip(strings.Repeat("a", maxField-2) + "\uFFFD" + "rest"); got != strings.Repeat("a", maxField-2) {
+		t.Errorf("U+FFFD across the cut: kept %d bytes", len(got))
 	}
 }

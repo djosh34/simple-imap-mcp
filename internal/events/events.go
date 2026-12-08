@@ -75,6 +75,10 @@ type last struct {
 	UID         imap.UID `json:"uid"`
 }
 
+func (s *subscription) expired(now time.Time) bool {
+	return s.Expires != nil && now.After(*s.Expires)
+}
+
 type subscription struct {
 	ID      string     `json:"id"`
 	URL     string     `json:"url"`
@@ -291,7 +295,7 @@ func (e *Events) subscribe(ctx context.Context, _ *mcp.ServerSession, p *Subscri
 	// another subscribe for the same URL ran during the verification.
 	old, had := e.state.Subscriptions[sub.ID]
 	sub.Created = now
-	if had {
+	if had && !old.expired(now) { // a refresh; an expired one is replaced by a new one
 		sub.Created = old.Created
 		sub.OldSecret, sub.OldUntil = old.OldSecret, old.OldUntil
 		if old.Secret != sub.Secret {
@@ -425,7 +429,7 @@ func EventID(id mail.ID) string {
 
 // Report implements mail.Watcher: it sends mail.received to every
 // subscription, then saves m as the last reported mail. A delivery that
-// still fails after its retries, about four minutes, is logged and dropped,
+// still fails after its retries, about two minutes, is logged and dropped,
 // so one dead callback does not stop push for the others.
 func (e *Events) Report(ctx context.Context, m mail.NewMail) error {
 	body, err := json.Marshal(envelope{
@@ -438,14 +442,19 @@ func (e *Events) Report(ctx context.Context, m mail.NewMail) error {
 		return err
 	}
 
+	// Each subscription with its creation time, so a newer subscription at
+	// the same URL does not get this mail.
 	e.mu.Lock()
-	ids := slices.Sorted(maps.Keys(e.state.Subscriptions))
+	created := map[string]time.Time{}
+	for id, s := range e.state.Subscriptions {
+		created[id] = s.Created
+	}
 	e.mu.Unlock()
 
 	// All subscriptions at once, so a failing one does not delay the others.
 	var wg sync.WaitGroup
-	for _, id := range ids {
-		wg.Go(func() { e.deliver(ctx, id, EventID(m.ID), body) })
+	for _, id := range slices.Sorted(maps.Keys(created)) {
+		wg.Go(func() { e.deliver(ctx, id, created[id], EventID(m.ID), body) })
 	}
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
@@ -467,24 +476,24 @@ func clip(s string) string {
 	for start > 0 && !utf8.RuneStart(s[start]) {
 		start--
 	}
-	if r, size := utf8.DecodeRuneInString(s[start:]); r != utf8.RuneError && start+size > maxField {
+	// A size above 1 is a valid character; an invalid byte decodes to size 1.
+	if _, size := utf8.DecodeRuneInString(s[start:]); size > 1 && start+size > maxField {
 		return s[:start] // a valid character crosses the cut
 	}
 	return s[:maxField]
 }
 
 // current returns the subscription stored as id, or nil when it was
-// removed or has expired. With a non-zero created it also returns nil when
-// id now names a newer subscription, made after an unsubscribe. It removes
-// an expired subscription.
+// removed, has expired, or id now names a newer subscription with another
+// creation time. It removes an expired subscription.
 func (e *Events) current(id string, created time.Time) *subscription {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.state.Subscriptions[id]
-	if s != nil && !created.IsZero() && !s.Created.Equal(created) {
+	if s == nil || !s.Created.Equal(created) {
 		return nil
 	}
-	if s != nil && s.Expires != nil && time.Now().After(*s.Expires) {
+	if s.expired(time.Now()) {
 		log.Printf("events: %s expired", id)
 		delete(e.state.Subscriptions, id)
 		return nil
@@ -493,20 +502,19 @@ func (e *Events) current(id string, created time.Time) *subscription {
 }
 
 // deliver posts one event to subscription id, with up to 8 attempts spread
-// over about four minutes, so a short outage of the callback loses nothing.
+// over about two minutes plus request time, so a short outage of the
+// callback loses nothing.
 // Only network errors, 5xx, 408 and 429 are retried.
 // Each attempt uses the subscription as stored then: an unsubscribe stops
 // the retries, and a refresh, which keeps the id, makes them use the new
 // secret. A 410 Gone ends the subscription; Report saves that.
-func (e *Events) deliver(ctx context.Context, id, eventID string, body []byte) {
+func (e *Events) deliver(ctx context.Context, id string, created time.Time, eventID string, body []byte) {
 	wait := e.retry
-	var created time.Time
 	for attempt := 1; ; attempt++ {
 		s := e.current(id, created)
 		if s == nil {
 			return
 		}
-		created = s.Created
 		status, _, err := e.post(ctx, s, eventID, body)
 		switch {
 		case err == nil && status >= 200 && status <= 299:
