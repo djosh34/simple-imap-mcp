@@ -451,7 +451,8 @@ func (e *Events) Report(ctx context.Context, m mail.NewMail) error {
 	}
 	e.mu.Unlock()
 
-	// All subscriptions at once, so a failing one does not delay the others.
+	// All subscriptions at once, so a failing one does not delay this mail for
+	// the others. Later mail still waits until every delivery of this one ends.
 	var wg sync.WaitGroup
 	for _, id := range slices.Sorted(maps.Keys(created)) {
 		wg.Go(func() { e.deliver(ctx, id, created[id], EventID(m.ID), body) })
