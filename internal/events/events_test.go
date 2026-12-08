@@ -28,9 +28,11 @@ var secret = "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 32))
 type hook struct {
 	srv *httptest.Server
 
-	mu       sync.Mutex
-	statuses []int
-	ids      []string // webhook-id of every event request
+	mu            sync.Mutex
+	statuses      []int
+	ids           []string // webhook-id of every event request
+	sigs          []string // webhook-signature of every event request
+	verifications int
 }
 
 func newHook(t *testing.T, statuses ...int) *hook {
@@ -40,15 +42,17 @@ func newHook(t *testing.T, statuses ...int) *hook {
 		if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
 			t.Error(err)
 		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
 		if v.Type == "verification" {
+			h.verifications++
 			if err := json.NewEncoder(w).Encode(map[string]string{"challenge": v.Challenge}); err != nil {
 				t.Error(err)
 			}
 			return
 		}
-		h.mu.Lock()
-		defer h.mu.Unlock()
 		h.ids = append(h.ids, r.Header.Get("webhook-id"))
+		h.sigs = append(h.sigs, r.Header.Get("webhook-signature"))
 		if len(h.statuses) > 0 {
 			w.WriteHeader(h.statuses[0])
 			h.statuses = h.statuses[1:]
@@ -341,5 +345,31 @@ func TestClipInvalidUTF8(t *testing.T) {
 	s := "a\xff" + strings.Repeat("b", 2000)
 	if got := clip(s); len(got) != maxField || got[:2] != "a\xff" {
 		t.Errorf("clip kept %d bytes", len(got))
+	}
+}
+
+// A refresh within a day needs no new challenge, and after a new secret
+// both secrets sign for a while.
+func TestRefreshNewSecret(t *testing.T) {
+	h := newHook(t)
+	e := load(t, filepath.Join(t.TempDir(), "state.json"), h.srv.Client())
+	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	p := params(h.srv.URL)
+	p.Delivery.Secret = "whsec_" + base64.StdEncoding.EncodeToString([]byte("another secret of 32 bytes!!!!!"))
+	if _, err := e.subscribe(context.Background(), nil, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Report(context.Background(), newMail); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.verifications != 1 {
+		t.Errorf("%d verifications, want 1", h.verifications)
+	}
+	if len(h.sigs) != 1 || len(strings.Fields(h.sigs[0])) != 2 {
+		t.Errorf("signatures = %q, want two", h.sigs)
 	}
 }

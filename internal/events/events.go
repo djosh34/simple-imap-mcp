@@ -43,6 +43,10 @@ const (
 	// defaultTTL is how long a subscription lasts when the client asks for
 	// no lifetime. ChatGPT refreshes it before then.
 	defaultTTL = 30 * 24 * time.Hour
+	// verifyFor is how long a verified callback URL needs no new challenge.
+	verifyFor = 24 * time.Hour
+	// rotateFor is how long the old secret also signs after it changed.
+	rotateFor = time.Hour
 	// maxField caps from and subject, so an event stays far below OpenAI's
 	// 256 KiB limit for one delivery.
 	maxField = 1000
@@ -76,6 +80,11 @@ type subscription struct {
 	URL     string     `json:"url"`
 	Secret  string     `json:"secret"`
 	Expires *time.Time `json:"expires"` // nil: never
+	// Verified is when the callback last echoed a challenge.
+	Verified time.Time `json:"verified"`
+	// OldSecret also signs until OldUntil, after a refresh changed the secret.
+	OldSecret string    `json:"old_secret,omitempty"`
+	OldUntil  time.Time `json:"old_until,omitzero"`
 }
 
 // Load reads the state file at path, or starts empty when it does not exist.
@@ -253,13 +262,25 @@ func (e *Events) subscribe(ctx context.Context, _ *mcp.ServerSession, p *Subscri
 	if err != nil {
 		return nil, rpcError(jsonrpc.CodeInvalidParams, err.Error(), "invalid_ttl")
 	}
-	sub := &subscription{ID: subscriptionID(p.Delivery.URL), URL: p.Delivery.URL, Secret: p.Delivery.Secret}
-	if err := e.verify(ctx, sub); err != nil {
+	now := time.Now().UTC()
+	sub := &subscription{ID: subscriptionID(p.Delivery.URL), URL: p.Delivery.URL, Secret: p.Delivery.Secret, Verified: now}
+	e.mu.Lock()
+	prev := e.state.Subscriptions[sub.ID]
+	e.mu.Unlock()
+	if prev != nil && now.Sub(prev.Verified) < verifyFor {
+		sub.Verified = prev.Verified // a refresh of a recently verified URL
+	} else if err := e.verify(ctx, sub); err != nil {
 		reason := "challenge_failed"
 		if errors.Is(err, context.DeadlineExceeded) {
 			reason = "timeout"
 		}
 		return nil, rpcError(callbackError, "callback verification failed: "+err.Error(), reason)
+	}
+	switch {
+	case prev != nil && prev.Secret != sub.Secret:
+		sub.OldSecret, sub.OldUntil = prev.Secret, now.Add(rotateFor)
+	case prev != nil:
+		sub.OldSecret, sub.OldUntil = prev.OldSecret, prev.OldUntil
 	}
 
 	res := &SubscribeResult{ID: sub.ID}
@@ -511,10 +532,19 @@ func (e *Events) post(ctx context.Context, s *subscription, webhookID string, bo
 		return 0, nil, err
 	}
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	sig, err := sign(s.Secret, webhookID, ts, body)
-	if err != nil {
-		return 0, nil, err
+	secrets := []string{s.Secret}
+	if s.OldSecret != "" && time.Now().Before(s.OldUntil) {
+		secrets = append(secrets, s.OldSecret)
 	}
+	var sigs []string
+	for _, secret := range secrets {
+		sig, err := sign(secret, webhookID, ts, body)
+		if err != nil {
+			return 0, nil, err
+		}
+		sigs = append(sigs, sig)
+	}
+	sig := strings.Join(sigs, " ")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
