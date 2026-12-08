@@ -24,3 +24,5 @@ jobs:
         run: scripts/greenmail.sh "$RUNNER_TEMP/greenmail" | sed 's/^export //' >> "$GITHUB_ENV"
       - name: go test
         run: go test ./...
+      - name: Build the image
+        run: docker build .
