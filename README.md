@@ -45,7 +45,10 @@ and can read the mail with `read`.
 - When INBOX gets a new UIDVALIDITY, all UIDs change and old and new mail
   cannot be told apart, so the server starts again at the end of INBOX. Mail
   that arrived between the reset and the reconnect is not reported.
-- A failed delivery is retried for about four minutes, then dropped.
+- A failed delivery (network error, 5xx, 408 or 429) is retried for about
+  four minutes, then dropped. Mail is reported one after another, so while a
+  callback keeps failing, later mail waits for those retries, also for the
+  other subscriptions.
 - Each event id comes from the mail id, so a retry keeps it. If the server
   stops between sending an event and saving the state, that mail is sent once
   more after the restart, with the same event id.
