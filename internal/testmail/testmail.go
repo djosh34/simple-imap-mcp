@@ -51,7 +51,7 @@ type Env struct {
 }
 
 // Options change the servers. Caps are the IMAP capabilities; nil means
-// IMAP4rev1 with MOVE and UIDPLUS.
+// IMAP4rev1 with MOVE, UIDPLUS and IDLE.
 type Options struct {
 	Caps imap.CapSet
 	// HangAfterData makes the SMTP server take the whole mail and then never
@@ -79,7 +79,7 @@ func Start(t *testing.T, opts Options) *Env {
 	mem.AddUser(user)
 	caps := opts.Caps
 	if caps == nil {
-		caps = imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapMove: {}, imap.CapUIDPlus: {}}
+		caps = imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapMove: {}, imap.CapUIDPlus: {}, imap.CapIdle: {}}
 	}
 	imapSrv := imapserver.New(&imapserver.Options{
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {

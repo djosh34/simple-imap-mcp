@@ -1,6 +1,8 @@
-// simple-imap-mcp is a small MCP server for one mail account over IMAP and SMTP.
+// simple-imap-mcp is a small MCP server for one mail account over IMAP and
+// SMTP, and a command line client for it.
 //
 //	simple-imap-mcp -config /etc/simple-imap-mcp.yaml
+//	simple-imap-mcp search|read|send|update [flags]
 package main
 
 import (
@@ -10,18 +12,27 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 
+	"github.com/djosh34/simple-imap-mcp/internal/cli"
 	"github.com/djosh34/simple-imap-mcp/internal/config"
+	"github.com/djosh34/simple-imap-mcp/internal/events"
 	"github.com/djosh34/simple-imap-mcp/internal/mail"
 	"github.com/djosh34/simple-imap-mcp/internal/server"
 )
 
 func main() {
+	if len(os.Args) > 1 && slices.Contains(cli.Commands, os.Args[1]) {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := cli.Run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+		cancel()
+		os.Exit(code)
+	}
 	configPath := flag.String("config", "", "path to the YAML config file")
 	flag.Parse()
 	if *configPath == "" {
-		fmt.Fprintln(os.Stderr, "usage: simple-imap-mcp -config <file>")
+		fmt.Fprintln(os.Stderr, "usage: simple-imap-mcp -config <file>\n       simple-imap-mcp search|read|send|update [flags]")
 		os.Exit(2)
 	}
 	if err := run(*configPath); err != nil {
@@ -38,14 +49,20 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
-	srv := server.New(account, cfg.MaxAttachmentBytes)
+	var ev *events.Events
+	if cfg.StateFile != "" {
+		if ev, err = events.Load(cfg.StateFile, events.WebhookClient()); err != nil {
+			return err
+		}
+	}
+	srv := server.New(account, ev, cfg.MaxAttachmentBytes)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	// Run the listener and the tunnel side by side. When one ends, for any
-	// reason, the other is stopped too.
-	errs := make(chan error, 2)
+	// Run the listener, the tunnel and the new-mail watcher side by side.
+	// When one ends, for any reason, the others are stopped too.
+	errs := make(chan error, 3)
 	running := 0
 	if cfg.Listen != "" {
 		running++
@@ -54,6 +71,16 @@ func run(configPath string) error {
 	if cfg.Tunnel.ID != "" {
 		running++
 		go func() { errs <- srv.Tunnel(ctx, cfg.Tunnel.ID, cfg.Tunnel.Key) }()
+	}
+	if ev != nil {
+		running++
+		go func() {
+			err := account.Watch(ctx, ev)
+			if err != nil {
+				err = fmt.Errorf("watch INBOX: %w", err)
+			}
+			errs <- err
+		}()
 	}
 	var first error
 	for range running {

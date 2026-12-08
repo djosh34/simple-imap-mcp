@@ -14,14 +14,19 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	tunnelclient "github.com/openai/tunnel-client"
+
+	"github.com/djosh34/simple-imap-mcp/internal/events"
 )
 
 // Handler serves the MCP server at /mcp for callers with the token.
 //
 // Its request limit fits one send with attachments up to maxAttachmentBytes
 // as base64 (4/3 of the size) plus 1 MiB for the rest of the request.
-func (s *Server) Handler(token string) http.Handler {
-	srv := s.MCP()
+func (s *Server) Handler(token string) (http.Handler, error) {
+	srv, err := s.MCP(false)
+	if err != nil {
+		return nil, err
+	}
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless:           true,
 		JSONResponse:        true,
@@ -37,12 +42,16 @@ func (s *Server) Handler(token string) http.Handler {
 		}
 		mcpHandler.ServeHTTP(w, r)
 	}))
-	return mux
+	return mux, nil
 }
 
 // Listen serves Handler on addr until ctx ends.
 func (s *Server) Listen(ctx context.Context, addr, token string) error {
-	hs := &http.Server{Addr: addr, Handler: s.Handler(token), ReadHeaderTimeout: 10 * time.Second}
+	handler, err := s.Handler(token)
+	if err != nil {
+		return err
+	}
+	hs := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	shutdownDone := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(shutdownDone)
@@ -54,7 +63,7 @@ func (s *Server) Listen(ctx context.Context, addr, token string) error {
 		}
 	})
 	log.Printf("listening on http://%s/mcp", addr)
-	err := hs.ListenAndServe()
+	err = hs.ListenAndServe()
 	if !errors.Is(err, http.ErrServerClosed) {
 		stop()
 		return fmt.Errorf("listener: %w", err)
@@ -66,11 +75,19 @@ func (s *Server) Listen(ctx context.Context, addr, token string) error {
 // Tunnel connects the MCP server to ChatGPT through the OpenAI Secure MCP
 // Tunnel, in memory, and runs until ctx ends or the tunnel client stops.
 func (s *Server) Tunnel(ctx context.Context, tunnelID, key string) error {
+	srv, err := s.MCP(true)
+	if err != nil {
+		return err
+	}
+	var serverSide mcp.Transport
 	serverSide, tunnelSide := mcp.NewInMemoryTransports()
+	if s.events != nil {
+		serverSide = events.AdvertiseTransport{Transport: serverSide}
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	srvDone := make(chan error, 1)
-	go func() { srvDone <- s.MCP().Run(ctx, serverSide) }()
+	go func() { srvDone <- srv.Run(ctx, serverSide) }()
 
 	client, err := tunnelclient.New(tunnelclient.Config{
 		TunnelID:  tunnelID,

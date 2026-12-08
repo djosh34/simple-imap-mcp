@@ -26,6 +26,10 @@ type Config struct {
 	// downloaded or inline.
 	MaxAttachmentBytes int64 `yaml:"max_attachment_bytes"`
 
+	// StateFile keeps the event subscriptions and the last mail reported
+	// as new, so both survive a restart. Needed with the tunnel.
+	StateFile string `yaml:"state_file"`
+
 	IMAP   IMAP   `yaml:"imap"`
 	SMTP   SMTP   `yaml:"smtp"`
 	Tunnel Tunnel `yaml:"tunnel"`
@@ -139,6 +143,7 @@ func (c *Config) check() error {
 	}
 	if c.Tunnel.IDFile != "" {
 		need("tunnel.key_file", c.Tunnel.KeyFile)
+		need("state_file", c.StateFile)
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("missing %s", strings.Join(missing, ", "))
