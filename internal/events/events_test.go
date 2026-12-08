@@ -373,3 +373,41 @@ func TestRefreshNewSecret(t *testing.T) {
 		t.Errorf("signatures = %q, want two", h.sigs)
 	}
 }
+
+// A new subscription at the same URL, made after an unsubscribe during
+// retries, does not get the old mail.
+func TestResubscribeStopsOldRetries(t *testing.T) {
+	h := newHook(t, 500, 500, 500, 500, 500, 500, 500, 500)
+	e := load(t, filepath.Join(t.TempDir(), "state.json"), h.srv.Client())
+	e.retry = 100 * time.Millisecond
+	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- e.Report(context.Background(), newMail) }()
+	for len(h.got()) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := e.unsubscribe(context.Background(), nil, &SubscribeParams{Name: Name, Delivery: Delivery{Mode: "webhook", URL: h.srv.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.subscribe(context.Background(), nil, params(h.srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.got()); n > 2 {
+		t.Errorf("%d attempts; the new subscription got the old mail", n)
+	}
+}
+
+func TestClipBoundary(t *testing.T) {
+	ascii := strings.Repeat("a", maxField)
+	if got := clip(ascii + "\x80rest"); got != ascii {
+		t.Errorf("stray byte after the cut: kept %d bytes", len(got))
+	}
+	if got := clip(strings.Repeat("a", maxField-1) + "é" + "rest"); got != strings.Repeat("a", maxField-1) {
+		t.Errorf("character across the cut: kept %d bytes", len(got))
+	}
+}

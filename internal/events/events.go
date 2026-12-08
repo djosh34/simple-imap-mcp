@@ -80,6 +80,8 @@ type subscription struct {
 	URL     string     `json:"url"`
 	Secret  string     `json:"secret"`
 	Expires *time.Time `json:"expires"` // nil: never
+	// Created is when the subscription was made; a refresh keeps it.
+	Created time.Time `json:"created"`
 	// Verified is when the callback last echoed a challenge.
 	Verified time.Time `json:"verified"`
 	// OldSecret also signs until OldUntil, after a refresh changed the secret.
@@ -276,13 +278,6 @@ func (e *Events) subscribe(ctx context.Context, _ *mcp.ServerSession, p *Subscri
 		}
 		return nil, rpcError(callbackError, "callback verification failed: "+err.Error(), reason)
 	}
-	switch {
-	case prev != nil && prev.Secret != sub.Secret:
-		sub.OldSecret, sub.OldUntil = prev.Secret, now.Add(rotateFor)
-	case prev != nil:
-		sub.OldSecret, sub.OldUntil = prev.OldSecret, prev.OldUntil
-	}
-
 	res := &SubscribeResult{ID: sub.ID}
 	if ttl > 0 {
 		exp := time.Now().UTC().Add(ttl)
@@ -292,7 +287,17 @@ func (e *Events) subscribe(ctx context.Context, _ *mcp.ServerSession, p *Subscri
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// The subscription this one replaces, read again under the lock, in case
+	// another subscribe for the same URL ran during the verification.
 	old, had := e.state.Subscriptions[sub.ID]
+	sub.Created = now
+	if had {
+		sub.Created = old.Created
+		sub.OldSecret, sub.OldUntil = old.OldSecret, old.OldUntil
+		if old.Secret != sub.Secret {
+			sub.OldSecret, sub.OldUntil = old.Secret, now.Add(rotateFor)
+		}
+	}
 	e.state.Subscriptions[sub.ID] = sub
 	if err := e.saveLocked(); err != nil {
 		if had {
@@ -453,24 +458,32 @@ func (e *Events) Report(ctx context.Context, m mail.NewMail) error {
 	return e.saveLocked()
 }
 
-// clip cuts s to at most maxField bytes, before the start of a character.
+// clip cuts s to at most maxField bytes, without splitting a character.
 func clip(s string) string {
 	if len(s) <= maxField {
 		return s
 	}
-	n := maxField
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
+	start := maxField // start of the character that holds byte maxField
+	for start > 0 && !utf8.RuneStart(s[start]) {
+		start--
 	}
-	return s[:n]
+	if r, size := utf8.DecodeRuneInString(s[start:]); r != utf8.RuneError && start+size > maxField {
+		return s[:start] // a valid character crosses the cut
+	}
+	return s[:maxField]
 }
 
 // current returns the subscription stored as id, or nil when it was
-// removed or has expired. It removes an expired subscription.
-func (e *Events) current(id string) *subscription {
+// removed or has expired. With a non-zero created it also returns nil when
+// id now names a newer subscription, made after an unsubscribe. It removes
+// an expired subscription.
+func (e *Events) current(id string, created time.Time) *subscription {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.state.Subscriptions[id]
+	if s != nil && !created.IsZero() && !s.Created.Equal(created) {
+		return nil
+	}
 	if s != nil && s.Expires != nil && time.Now().After(*s.Expires) {
 		log.Printf("events: %s expired", id)
 		delete(e.state.Subscriptions, id)
@@ -487,11 +500,13 @@ func (e *Events) current(id string) *subscription {
 // secret. A 410 Gone ends the subscription; Report saves that.
 func (e *Events) deliver(ctx context.Context, id, eventID string, body []byte) {
 	wait := e.retry
+	var created time.Time
 	for attempt := 1; ; attempt++ {
-		s := e.current(id)
+		s := e.current(id, created)
 		if s == nil {
 			return
 		}
+		created = s.Created
 		status, _, err := e.post(ctx, s, eventID, body)
 		switch {
 		case err == nil && status >= 200 && status <= 299:
@@ -505,8 +520,8 @@ func (e *Events) deliver(ctx context.Context, id, eventID string, body []byte) {
 			}
 			e.mu.Unlock()
 			return
-		case status >= 400 && status <= 499 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests:
-			// 413 and other client errors will not change on a retry.
+		case status >= 300 && status <= 499 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests:
+			// A redirect, 413 and other client errors will not change on a retry.
 			log.Printf("events: %s answered %d for %s, not retrying", s.ID, status, eventID)
 			return
 		case err == nil:
