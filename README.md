@@ -84,16 +84,116 @@ simple-imap-mcp update INBOX/1700000000/4821 --read --move-to Archive
 `--server` and `--token-file` override the environment. A tool error goes to
 stderr with exit code 1; a usage error has exit code 2.
 
-## Run
+## Install
+
+Run the image from ghcr (linux/amd64 and linux/arm64):
 
 ```sh
-go install github.com/djosh34/simple-imap-mcp@latest
+docker pull ghcr.io/djosh34/simple-imap-mcp:v0.1.0
+```
+
+Or install the binary with Go 1.27.2 or newer:
+
+```sh
+go install github.com/djosh34/simple-imap-mcp@v0.1.0
+```
+
+## Config
+
+One YAML file. Passwords, the listener token, the tunnel id and the tunnel
+key are never in it, only paths to files that hold them. Each such file holds
+one line. An unknown key is an error.
+[config.example.yaml](config.example.yaml) has every key with an example.
+
+| Key | Required | What it is |
+|---|---|---|
+| `listen` | one of `listen`, `tunnel.id_file` | Address of the HTTP listener for the CLI, for example `127.0.0.1:8765`. Leave it out to run without the listener. |
+| `token_file` | with `listen` | File with the token. Every request needs `Authorization: Bearer <token>`. |
+| `max_attachment_bytes` | no | Total size of all attachments of one send. Default 26214400 (25 MiB). |
+| `state_file` | with `tunnel.id_file` | Where the event subscriptions and the last mail reported as new are kept. Its directory must be writable. Without it there is no push on new mail. |
+| `imap.host`, `imap.port` | yes | The IMAP server. Implicit TLS, usually port 993. |
+| `imap.username`, `imap.password_file` | yes | The IMAP login. |
+| `imap.ca_file` | no | PEM file with the CA of a server with a private CA. Default: the system CAs. |
+| `imap.sent_mailbox` | yes | Gets a copy of every sent mail, for example `Sent`. |
+| `imap.trash_mailbox` | yes | Where `delete` moves mail, for example `Trash`. |
+| `smtp.host`, `smtp.port` | yes | The SMTP server, usually port 465 or 587. |
+| `smtp.starttls` | no | `false` (default): implicit TLS, port 465. `true`: STARTTLS, port 587. |
+| `smtp.username`, `smtp.password_file` | yes | The SMTP login. |
+| `smtp.ca_file` | no | Like `imap.ca_file`, for the SMTP server. |
+| `smtp.from_address` | yes | The sender address. |
+| `smtp.from_name` | no | The sender name. |
+| `tunnel.id_file` | one of `listen`, `tunnel.id_file` | File with the OpenAI tunnel id (`tunnel_...`). Leave it out to run without ChatGPT. |
+| `tunnel.key_file` | with `tunnel.id_file` | File with the restricted OpenAI key for the tunnel. |
+
+## Run the image
+
+The image runs `simple-imap-mcp -config /etc/simple-imap-mcp.yaml` as a
+non-root user. Mount the config and the secret files, and a volume for the
+state at `/var/lib/simple-imap-mcp`:
+
+```sh
+docker run -d --name simple-imap-mcp --restart unless-stopped \
+  -v /etc/simple-imap-mcp.yaml:/etc/simple-imap-mcp.yaml:ro \
+  -v /etc/simple-imap-mcp/secrets:/run/secrets:ro \
+  -v simple-imap-mcp-state:/var/lib/simple-imap-mcp \
+  -p 10.0.0.5:8765:8765 \
+  ghcr.io/djosh34/simple-imap-mcp:v0.1.0
+```
+
+Here the config has `state_file: /var/lib/simple-imap-mcp/state.json`, the
+secret paths under `/run/secrets/`, and `listen: 0.0.0.0:8765`, because inside
+the container the listener has to accept connections from outside it. `-p`
+then decides which host address it is reachable on; replace `10.0.0.5` with
+an address of your host, such as its VPN address. The secret files must be
+readable by the container user (uid 65532). Every path in the config is a
+path inside the container, so a PEM file for `imap.ca_file` or
+`smtp.ca_file` goes in the mounted secrets directory too.
+
+`docker logs simple-imap-mcp` shows `listening on ...` for the listener and
+`tunnel: connected` once the tunnel client has reached OpenAI. That can take
+about 30 seconds.
+
+Without Docker:
+
+```sh
 simple-imap-mcp -config /etc/simple-imap-mcp.yaml
 ```
 
-See [config.example.yaml](config.example.yaml) for every setting. Passwords,
-the listener token, the tunnel id and the tunnel key are read from files.
-The log says `tunnel: connected` once the tunnel client has reached OpenAI.
+## Connect ChatGPT
+
+ChatGPT reaches the server through an OpenAI Secure MCP Tunnel. The server
+connects out to OpenAI; nothing needs to be reachable from the internet. See
+OpenAI's [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels).
+
+1. **Create a tunnel.** On the OpenAI Platform, open
+   [Settings → Organization → Tunnels](https://platform.openai.com/settings/organization/tunnels)
+   and create one. Associate it with your Platform organization and with your
+   ChatGPT workspace, or ChatGPT will not list it. Put the `tunnel_...` id in
+   the file of `tunnel.id_file`. Creating a tunnel needs Tunnels Read +
+   Manage on your account.
+2. **Create a restricted key.** Open
+   [API keys](https://platform.openai.com/settings/organization/api-keys),
+   create a key, choose **Restricted** and set only **Tunnels: Read + Use**.
+   Put it in the file of `tunnel.key_file`. Do not use an admin key or a key
+   with all permissions. The user or service account that owns the key also
+   needs Tunnels Read + Use for this tunnel, or the key gets a 403. If you
+   set an expiry, the server stops reaching ChatGPT when it runs out.
+3. **Start the server** and wait for `tunnel: connected` in the log. Run only
+   one server per tunnel.
+4. **Add the server in ChatGPT** on the web: open
+   [chatgpt.com/plugins](https://chatgpt.com/plugins), click **+**, then
+   **Add custom MCP server**. Choose **Connection: Tunnel** and pick your
+   tunnel, and **Authentication: No authentication**. Read the warning and
+   create it as a plugin, then install the plugin. The plugin page lists
+   the four tools and the `mail.received` event. After a server update,
+   rescan it there.
+
+Your own account needs Tunnels Read + Use to pick the tunnel. With **No
+authentication**, everyone who can use this plugin in your workspace can use
+the mailbox, so keep it to yourself.
+
+Use the plugin in a chat with `@`. To act on new mail, ask a Work chat or a
+dot to watch `mail.received`.
 
 ## Test
 
