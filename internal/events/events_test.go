@@ -143,6 +143,42 @@ func TestSubscribeAndDeliver(t *testing.T) {
 	}
 }
 
+func TestInboxSubscriptionArguments(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ create, refresh string }{
+		{`{}`, `{"mailbox":"INBOX"}`},
+		{`{"mailbox":"INBOX"}`, `{}`},
+	} {
+		t.Run(tc.create, func(t *testing.T) {
+			h := newHook(t)
+			path := filepath.Join(t.TempDir(), "state.json")
+			e := load(t, path, h.srv.Client())
+			p := params(h.srv.URL)
+			p.Arguments = json.RawMessage(tc.create)
+			first, err := e.subscribe(ctx, nil, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			e = load(t, path, h.srv.Client())
+			p.Arguments = json.RawMessage(tc.refresh)
+			again, err := e.subscribe(ctx, nil, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again.ID != first.ID || len(e.state.Subscriptions) != 1 {
+				t.Fatal("refresh did not reuse the saved INBOX subscription")
+			}
+			if _, err := e.unsubscribe(ctx, nil, p); err != nil {
+				t.Fatal(err)
+			}
+			if len(e.state.Subscriptions) != 0 {
+				t.Fatal("INBOX subscription still active after unsubscribe")
+			}
+		})
+	}
+}
+
 func TestGoneEndsSubscription(t *testing.T) {
 	h := newHook(t, http.StatusGone)
 	e := load(t, filepath.Join(t.TempDir(), "state.json"), h.srv.Client())
@@ -161,12 +197,14 @@ func TestSubscribeRejects(t *testing.T) {
 	h := newHook(t)
 	e := load(t, filepath.Join(t.TempDir(), "state.json"), h.srv.Client())
 	bad := map[string]func(p *SubscribeParams){
-		"event":     func(p *SubscribeParams) { p.Name = "mail.sent" },
-		"arguments": func(p *SubscribeParams) { p.Arguments = json.RawMessage(`{"mailbox":"Spam"}`) },
-		"mode":      func(p *SubscribeParams) { p.Delivery.Mode = "poll" },
-		"secret":    func(p *SubscribeParams) { p.Delivery.Secret = "whsec_c2hvcnQ=" },
-		"http":      func(p *SubscribeParams) { p.Delivery.URL = strings.Replace(p.Delivery.URL, "https", "http", 1) },
-		"ttl":       func(p *SubscribeParams) { p.TTLMs = json.RawMessage(`-5`) },
+		"event":   func(p *SubscribeParams) { p.Name = "mail.sent" },
+		"mailbox": func(p *SubscribeParams) { p.Arguments = json.RawMessage(`{"mailbox":"Sent"}`) },
+		"extra":   func(p *SubscribeParams) { p.Arguments = json.RawMessage(`{"mailbox":"INBOX","other":"x"}`) },
+		"null":    func(p *SubscribeParams) { p.Arguments = json.RawMessage(`{"mailbox":null}`) },
+		"mode":    func(p *SubscribeParams) { p.Delivery.Mode = "poll" },
+		"secret":  func(p *SubscribeParams) { p.Delivery.Secret = "whsec_c2hvcnQ=" },
+		"http":    func(p *SubscribeParams) { p.Delivery.URL = strings.Replace(p.Delivery.URL, "https", "http", 1) },
+		"ttl":     func(p *SubscribeParams) { p.TTLMs = json.RawMessage(`-5`) },
 	}
 	for name, change := range bad {
 		p := params(h.srv.URL)

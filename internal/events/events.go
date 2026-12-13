@@ -165,7 +165,13 @@ var mailReceived = Definition{
 	Name:        Name,
 	Description: "A new mail arrived in INBOX. Read it with the read tool and its id.",
 	Delivery:    []string{"webhook"},
-	InputSchema: object{"type": "object", "properties": object{}, "additionalProperties": false},
+	InputSchema: object{
+		"type": "object",
+		"properties": object{
+			"mailbox": object{"type": "string", "enum": []string{"INBOX"}, "default": "INBOX"},
+		},
+		"additionalProperties": false,
+	},
 	PayloadSchema: object{
 		"type": "object",
 		"properties": object{
@@ -229,23 +235,23 @@ func rpcError(code int64, msg, reason string) error {
 // callbackError is CallbackEndpointError from OpenAI's docs.
 const callbackError = -32015
 
-// check validates the event name and arguments. mail.received takes none.
+// check accepts the same INBOX watch with or without an explicit mailbox.
 func check(name string, args json.RawMessage) error {
 	if name != Name {
 		return rpcError(jsonrpc.CodeInvalidParams, "unknown event "+strconv.Quote(name), "unknown_event")
 	}
 	if a := strings.TrimSpace(string(args)); a != "" && a != "null" {
-		var m map[string]json.RawMessage
-		if err := json.Unmarshal(args, &m); err != nil || len(m) > 0 {
-			return rpcError(jsonrpc.CodeInvalidParams, Name+" takes no arguments", "invalid_arguments")
+		var m map[string]string
+		if err := json.Unmarshal(args, &m); err != nil || len(m) > 1 || (len(m) == 1 && m["mailbox"] != "INBOX") {
+			return rpcError(jsonrpc.CodeInvalidParams, Name+` accepts only {} or {"mailbox":"INBOX"}`, "invalid_arguments")
 		}
 	}
 	return nil
 }
 
 // subscriptionID is the same for the same callback URL, so a refresh
-// updates the subscription instead of adding one. There is one user and one
-// event without arguments, so the URL is the whole identity.
+// updates the subscription instead of adding one. Both argument forms
+// select INBOX, so the mailbox does not change the subscription ID.
 func subscriptionID(callback string) string {
 	h := sha256.Sum256([]byte(Name + "\x00" + callback))
 	return "sub_" + hex.EncodeToString(h[:12])
