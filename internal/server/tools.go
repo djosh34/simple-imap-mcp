@@ -60,7 +60,7 @@ func New(account *mail.Account, ev *events.Events, maxAttachmentBytes int64) *Se
 // events methods when the server has events; only the tunnel, where
 // ChatGPT connects, gets them.
 func (s *Server) MCP(withEvents bool) (*mcp.Server, error) {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "simple-imap-mcp", Version: "0.1.0"}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "simple-imap-mcp", Version: "0.1.1"}, nil)
 	srv.AddReceivingMiddleware(logCalls)
 	srv.AddTool(searchTool, s.search)
 	srv.AddTool(readTool, s.read)

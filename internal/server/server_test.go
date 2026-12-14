@@ -6,13 +6,18 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -733,5 +738,53 @@ func TestListenerHasNoEvents(t *testing.T) {
 	defer cs.Close()
 	if _, err := mcp.CallCustomMethod[*events.ListParams, *events.ListResult](context.Background(), cs, "events/list", &events.ListParams{}); err == nil {
 		t.Error("events/list works on the HTTP listener")
+	}
+}
+
+// When the caller hangs up, the tool call ends and closes its IMAP
+// connection, even when the IMAP server never answers.
+func TestCallerHangsUpOnStalledIMAP(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			accepted <- conn // never answers, not even the TLS handshake
+		}
+	}()
+	env := testmail.Start(t, testmail.Options{})
+	cfg := env.Config(t)
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IMAP.Port, err = strconv.Atoi(port); err != nil {
+		t.Fatal(err)
+	}
+	cs := connectServer(t, newServer(t, cfg))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "search", Arguments: map[string]any{}}); err == nil {
+		t.Fatal("search on a stalled IMAP server returned")
+	}
+	conn := <-accepted
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Read the ClientHello, then wait for the close.
+	buf := make([]byte, 4096)
+	for {
+		if _, err := conn.Read(buf); err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatal("the IMAP connection stayed open after the caller hung up")
+			}
+			return
+		}
 	}
 }

@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/djosh34/simple-imap-mcp/internal/mail"
 	"github.com/djosh34/simple-imap-mcp/internal/server"
@@ -18,7 +21,19 @@ import (
 // testCLI runs the CLI against a test server and returns its exit code,
 // stdout and stderr.
 type testCLI struct {
-	server, tokenFile string
+	config, tokenFile string
+}
+
+// writeConfig writes a config with listen and token_file in dir, and keys
+// the CLI ignores.
+func writeConfig(t *testing.T, dir, listen, tokenFile string) string {
+	t.Helper()
+	path := filepath.Join(dir, "config.yaml")
+	yaml := "listen: " + listen + "\ntoken_file: " + tokenFile + "\nimap:\n  password_file: /nope\n"
+	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func start(t *testing.T) *testCLI {
@@ -35,16 +50,28 @@ func start(t *testing.T) *testCLI {
 	}
 	hs := httptest.NewServer(handler)
 	t.Cleanup(hs.Close)
-	tokenFile := filepath.Join(t.TempDir(), "token")
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
 	if err := os.WriteFile(tokenFile, []byte("tok\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &testCLI{server: hs.URL, tokenFile: tokenFile}
+	// The server listens on 127.0.0.1; the config says all addresses, as
+	// in a container, and the CLI calls loopback.
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(hs.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testCLI{config: writeConfig(t, dir, "0.0.0.0:"+port, tokenFile), tokenFile: tokenFile}
 }
 
+// run runs the CLI with --config after the arguments.
 func (c *testCLI) run(t *testing.T, stdin string, args ...string) (int, string, string) {
 	t.Helper()
-	args = append(args, "--server", c.server, "--token-file", c.tokenFile)
+	return c.runArgs(t, stdin, append(args, "--config", c.config)...)
+}
+
+func (c *testCLI) runArgs(t *testing.T, stdin string, args ...string) (int, string, string) {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
 	code := Run(context.Background(), args, strings.NewReader(stdin), &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
@@ -79,11 +106,11 @@ func TestCommands(t *testing.T) {
 		t.Fatalf("send printed %s (%v)", out, err)
 	}
 
-	// search, with flags.
+	// search, with flags, and --config before the command.
 	var found []mail.Row
-	out = c.ok(t, "", "search", "--subject", "Invoice", "--unread", "--limit", "5")
-	if err := json.Unmarshal([]byte(out), &found); err != nil || len(found) != 1 || found[0].Attachments != 1 {
-		t.Fatalf("search printed %s (%v)", out, err)
+	code, out, errOut := c.runArgs(t, "", "--config="+c.config, "search", "--subject", "Invoice", "--unread", "--limit", "5")
+	if err := json.Unmarshal([]byte(out), &found); code != 0 || err != nil || len(found) != 1 || found[0].Attachments != 1 {
+		t.Fatalf("search: exit %d, printed %s (%v) %s", code, out, err, errOut)
 	}
 	id := found[0].ID
 
@@ -133,11 +160,65 @@ func TestErrors(t *testing.T) {
 		}
 	}
 
+	// --config before the command works too.
+	if code, _, errOut := c.runArgs(t, "", "--config", c.config, "read"); code != 2 || !strings.Contains(errOut, "one mail id") {
+		t.Errorf("--config first: exit %d, %q", code, errOut)
+	}
+	// A config without listen is an error.
+	noListen := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(noListen, []byte("token_file: "+c.tokenFile+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := c.runArgs(t, "", "search", "--config", noListen); code != 1 || !strings.Contains(errOut, "no listen") {
+		t.Errorf("no listen: exit %d, %q", code, errOut)
+	}
+
 	// A wrong token is refused.
 	if err := os.WriteFile(c.tokenFile, []byte("wrong"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code, _, errOut := c.run(t, "", "search"); code != 1 || !strings.Contains(errOut, "connect") {
 		t.Errorf("wrong token: exit %d, %q", code, errOut)
+	}
+}
+
+// A server that never answers gives an error after the timeout.
+func TestTimeout(t *testing.T) {
+	stop := make(chan struct{})
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-stop
+	}))
+	t.Cleanup(hs.Close)
+	t.Cleanup(func() { close(stop) }) // runs before hs.Close
+	old := timeout
+	timeout = 200 * time.Millisecond
+	t.Cleanup(func() { timeout = old })
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
+	if err := os.WriteFile(tokenFile, []byte("tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &testCLI{config: writeConfig(t, dir, strings.TrimPrefix(hs.URL, "http://"), tokenFile)}
+	if code, _, errOut := c.run(t, "", "search"); code != 1 || !strings.Contains(errOut, "no answer from") {
+		t.Errorf("exit %d, %q", code, errOut)
+	}
+}
+
+func TestIsCommand(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"search"}, true},
+		{[]string{"--config", "x", "read", "ID"}, true},
+		{[]string{"-config=x", "update"}, true},
+		{[]string{"-config", "x"}, false},
+		{[]string{"--config", "search"}, false},
+		{[]string{"serve"}, false},
+		{nil, false},
+	} {
+		if got := IsCommand(tc.args); got != tc.want {
+			t.Errorf("IsCommand(%q) = %v", tc.args, got)
+		}
 	}
 }

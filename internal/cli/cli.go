@@ -6,8 +6,10 @@
 //	simple-imap-mcp send --to bob@example.com --subject Invoice --body "Hi Bob" --attach ./invoice.pdf
 //	simple-imap-mcp update INBOX/1700000000/4821 --read --move-to Archive
 //
-// The server address and the token come from --server and --token-file, or
-// from SIMPLE_IMAP_MCP_SERVER and SIMPLE_IMAP_MCP_TOKEN_FILE.
+// It reads listen and token_file from the server's config file:
+// ~/.config/simple-imap-mcp/config.yaml, or the file given with --config
+// before or after the command. A listener on all addresses, such as
+// 0.0.0.0:8765, is called on 127.0.0.1.
 package cli
 
 import (
@@ -18,17 +20,46 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/djosh34/simple-imap-mcp/internal/config"
 )
 
 // Commands are the CLI subcommands.
 var Commands = []string{"search", "read", "send", "update"}
+
+// timeout is how long one command may take, from connecting to the last
+// byte of the answer.
+var timeout = 2 * time.Minute
+
+// IsCommand reports whether args, without the program name, run the CLI:
+// a command, maybe after --config PATH.
+func IsCommand(args []string) bool {
+	_, rest := splitConfig(args)
+	return len(rest) > 0 && slices.Contains(Commands, rest[0])
+}
+
+// splitConfig splits a --config flag given before the command off args.
+func splitConfig(args []string) (flagArgs, rest []string) {
+	if len(args) == 0 {
+		return nil, args
+	}
+	switch a := args[0]; {
+	case strings.HasPrefix(a, "-config=") || strings.HasPrefix(a, "--config="):
+		return args[:1], args[1:]
+	case (a == "-config" || a == "--config") && len(args) > 1:
+		return args[:2], args[2:]
+	}
+	return nil, args
+}
 
 // Run runs one subcommand with its arguments, args[0] being the subcommand.
 // Results go to stdout as JSON; an attachment or raw source goes to stdout
@@ -61,13 +92,16 @@ func (l *list) String() string     { return strings.Join(*l, ",") }
 func (l *list) Set(v string) error { *l = append(*l, v); return nil }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	// Move a --config before the command to after it, where the flag set
+	// of the command reads it.
+	configArgs, args := splitConfig(args)
 	if len(args) == 0 {
 		return usagef("want a command: %s", strings.Join(Commands, ", "))
 	}
+	args = slices.Concat(args[:1], configArgs, args[1:])
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	server := fs.String("server", os.Getenv("SIMPLE_IMAP_MCP_SERVER"), "address of the server's listener, such as http://10.0.0.5:8765")
-	tokenFile := fs.String("token-file", os.Getenv("SIMPLE_IMAP_MCP_TOKEN_FILE"), "file with the listener token")
+	configPath := fs.String("config", "", "the server's config file, default ~/.config/simple-imap-mcp/config.yaml")
 
 	var tool string
 	var build func(pos []string) (map[string]any, error)
@@ -105,13 +139,18 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err != nil {
 		return err
 	}
-	if *server == "" {
-		return usagef("no server: set --server or SIMPLE_IMAP_MCP_SERVER")
+	if *configPath == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("no --config and no home directory: %w", err)
+		}
+		*configPath = filepath.Join(home, ".config", "simple-imap-mcp", "config.yaml")
 	}
-	if *tokenFile == "" {
-		return usagef("no token: set --token-file or SIMPLE_IMAP_MCP_TOKEN_FILE")
+	cfg, err := config.LoadClient(*configPath)
+	if err != nil {
+		return err
 	}
-	res, err := call(ctx, *server, *tokenFile, tool, toolArgs)
+	res, err := call(ctx, cfg, tool, toolArgs)
 	if err != nil {
 		return err
 	}
@@ -306,32 +345,38 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// endpoint is server with /mcp added when it has no path.
-func endpoint(server string) (string, error) {
-	u, err := url.Parse(server)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", usagef("server %q is not an http:// or https:// address", server)
+// endpoint is the URL of the listener at listen. A listener on all
+// addresses is called on loopback.
+func endpoint(listen string) (string, error) {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "", fmt.Errorf("listen %q: %w", listen, err)
 	}
-	if u.Path == "" || u.Path == "/" {
-		u.Path = "/mcp"
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
 	}
-	return u.String(), nil
+	return "http://" + net.JoinHostPort(host, port) + "/mcp", nil
 }
 
-func call(ctx context.Context, server, tokenFile, tool string, args map[string]any) (*mcp.CallToolResult, error) {
-	b, err := os.ReadFile(tokenFile)
-	if err != nil {
-		return nil, fmt.Errorf("token: %w", err)
-	}
-	token := strings.TrimSpace(string(b))
-	if token == "" {
-		return nil, fmt.Errorf("token file %s is empty", tokenFile)
-	}
-	ep, err := endpoint(server)
+func call(ctx context.Context, cfg *config.Client, tool string, args map[string]any) (*mcp.CallToolResult, error) {
+	ep, err := endpoint(cfg.Listen)
 	if err != nil {
 		return nil, err
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "simple-imap-mcp-cli", Version: "0.1.0"}, nil)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	res, err := callTool(ctx, ep, cfg.Token, tool, args)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("%s: no answer from %s within %v", tool, ep, timeout)
+		if tool == "send" {
+			err = fmt.Errorf("%w. The mail may have been sent. Check that it did not arrive before sending it again", err)
+		}
+	}
+	return res, err
+}
+
+func callTool(ctx context.Context, ep, token, tool string, args map[string]any) (*mcp.CallToolResult, error) {
+	client := mcp.NewClient(&mcp.Implementation{Name: "simple-imap-mcp-cli", Version: "0.1.1"}, nil)
 	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint: ep,
 		HTTPClient: &http.Client{

@@ -75,42 +75,38 @@ func (a *Account) Search(ctx context.Context, q Query) ([]Row, error) {
 		byUID[m.UID] = m
 	}
 
-	// Fetch the text parts of each mail for its snippet. The commands are
-	// sent all at once and their answers read after.
-	type pending struct {
-		s     structure
-		fetch *imapclient.FetchCommand
-	}
+	// Fetch the text parts of each mail for its snippet, one mail at a time.
+	// Each fetch is read to the end before the next is sent: with two
+	// fetches open, the client can wait for the end of the first while the
+	// server's answer to the second waits to be read.
 	var rows []Row
-	var texts []pending
 	for _, uid := range uids {
 		m, ok := byUID[uid]
 		if !ok {
 			continue // expunged since the search
 		}
-		rows = append(rows, row(ID{Mailbox: q.Mailbox, UIDValidity: sel.UIDValidity, UID: uid}, m))
+		r := row(ID{Mailbox: q.Mailbox, UIDValidity: sel.UIDValidity, UID: uid}, m)
 		var s structure
 		if m.BodyStructure != nil {
 			s = readStructure(m.BodyStructure)
 		}
-		rows[len(rows)-1].Attachments = s.attachments
+		r.Attachments = s.attachments
 		var sections []*imap.FetchItemBodySection
 		for _, path := range [][]int{s.plainPath, s.htmlPath} {
 			if path != nil {
 				sections = append(sections, &imap.FetchItemBodySection{Part: path, Peek: true})
 			}
 		}
-		texts = append(texts, pending{s, c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: sections})})
-	}
-	for i, p := range texts {
-		got, err := p.fetch.Collect()
-		if err != nil {
-			return nil, fmt.Errorf("fetch text: %w", err)
+		if sections != nil {
+			got, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodySection: sections}).Collect()
+			if err != nil {
+				return nil, fmt.Errorf("fetch text: %w", err)
+			}
+			if len(got) > 0 {
+				r.Snippet = firstSentences(snippetText(s, got[0]), 2)
+			}
 		}
-		if len(got) == 0 {
-			continue
-		}
-		rows[i].Snippet = firstSentences(snippetText(p.s, got[0]), 2)
+		rows = append(rows, r)
 	}
 	if rows == nil {
 		rows = []Row{}

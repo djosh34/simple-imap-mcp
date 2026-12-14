@@ -2,7 +2,7 @@
 // SMTP, and a command line client for it.
 //
 //	simple-imap-mcp -config /etc/simple-imap-mcp.yaml
-//	simple-imap-mcp search|read|send|update [flags]
+//	simple-imap-mcp [--config FILE] search|read|send|update [flags]
 package main
 
 import (
@@ -12,7 +12,6 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"slices"
 	"syscall"
 
 	"github.com/djosh34/simple-imap-mcp/internal/cli"
@@ -23,7 +22,7 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 && slices.Contains(cli.Commands, os.Args[1]) {
+	if cli.IsCommand(os.Args[1:]) {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		code := cli.Run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 		cancel()
@@ -31,8 +30,8 @@ func main() {
 	}
 	configPath := flag.String("config", "", "path to the YAML config file")
 	flag.Parse()
-	if *configPath == "" {
-		fmt.Fprintln(os.Stderr, "usage: simple-imap-mcp -config <file>\n       simple-imap-mcp search|read|send|update [flags]")
+	if *configPath == "" || flag.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "usage: simple-imap-mcp -config <file>\n       simple-imap-mcp [--config <file>] search|read|send|update [flags]")
 		os.Exit(2)
 	}
 	if err := run(*configPath); err != nil {

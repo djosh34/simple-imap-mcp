@@ -168,3 +168,37 @@ func readSecret(path string) (string, error) {
 	}
 	return s, nil
 }
+
+// Client is the part of the config the CLI uses: the listener address and
+// the token file. The CLI reads only these keys, so it needs none of the
+// mail secrets.
+type Client struct {
+	Listen    string `yaml:"listen"`
+	TokenFile string `yaml:"token_file"`
+
+	// Token is read from TokenFile.
+	Token string `yaml:"-"`
+}
+
+// LoadClient reads listen and token_file from the config at path, ignores
+// every other key, and reads the token.
+func LoadClient(path string) (*Client, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var c Client
+	if err := yaml.Unmarshal(b, &c); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if c.Listen == "" {
+		return nil, fmt.Errorf("config %s has no listen: the CLI calls the server's listener", path)
+	}
+	if c.TokenFile == "" {
+		return nil, fmt.Errorf("config %s: missing token_file", path)
+	}
+	if c.Token, err = readSecret(c.TokenFile); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
