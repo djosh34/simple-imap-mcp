@@ -58,16 +58,19 @@ and can read the mail with `read`.
 ## CLI
 
 The same binary is a command line client of a running server. It connects to
-the HTTP listener with the token and calls the same tools. Results are JSON:
+the HTTP listener with the token and calls the same tools. It reads two keys
+from the server's config file, `listen` and `token_file`, and ignores the
+rest, so it needs none of the mail secrets. The file is
+`~/.config/simple-imap-mcp/config.yaml`, or the one given with `--config`,
+before or after the command. A listener on all addresses, such as
+`0.0.0.0:8765`, is called on `127.0.0.1`. Results are JSON:
 `search` prints an array of rows, `update` prints `{"ids": {old: new}}` for
 moved mail, `send` prints the message id. An attachment or the raw source is
 written to stdout as is.
 
 ```sh
-export SIMPLE_IMAP_MCP_SERVER=http://10.0.0.5:8765
-export SIMPLE_IMAP_MCP_TOKEN_FILE=~/.config/simple-imap-mcp/token
-
 simple-imap-mcp search --from alice --unread --limit 2
+simple-imap-mcp --config ./other.yaml search --text invoice
 simple-imap-mcp read INBOX/1700000000/4821
 simple-imap-mcp read INBOX/1700000000/4821 --attachment 1 > q4.xlsx
 simple-imap-mcp send --to bob@example.com --subject Invoice --body "Hi Bob" --attach ./invoice.pdf
@@ -81,21 +84,27 @@ simple-imap-mcp update INBOX/1700000000/4821 --read --move-to Archive
 | `send` | `--to`, `--cc`, `--bcc` (each may repeat), `--subject`, `--body` or `--body-file` (`-` is stdin), `--reply-to ID`, `--attach FILE` (may repeat) |
 | `update ID...` | `--read` or `--unread`, `--flag` or `--unflag`, `--move-to MAILBOX`, `--delete` |
 
-`--server` and `--token-file` override the environment. A tool error goes to
-stderr with exit code 1; a usage error has exit code 2.
+A tool error goes to stderr with exit code 1; a usage error has exit code 2.
+A command that gets no answer within 2 minutes stops with an error.
+
+The CLI must reach the listener at the address in `listen`, and `token_file`
+must be readable where the CLI runs. With the image, that means the config
+and the token are at the same paths in the container and on the host. To
+call a server on another machine, give the CLI its own small file with just
+these two keys and `--config`.
 
 ## Install
 
 Run the image from ghcr (linux/amd64 and linux/arm64):
 
 ```sh
-docker pull ghcr.io/djosh34/simple-imap-mcp:v0.1.0
+docker pull ghcr.io/djosh34/simple-imap-mcp:v0.1.1
 ```
 
 Or install the binary with Go 1.27.2 or newer:
 
 ```sh
-go install github.com/djosh34/simple-imap-mcp@v0.1.0
+go install github.com/djosh34/simple-imap-mcp@v0.1.1
 ```
 
 ## Config
@@ -137,7 +146,7 @@ docker run -d --name simple-imap-mcp --restart unless-stopped \
   -v /etc/simple-imap-mcp/secrets:/run/secrets:ro \
   -v simple-imap-mcp-state:/var/lib/simple-imap-mcp \
   -p 10.0.0.5:8765:8765 \
-  ghcr.io/djosh34/simple-imap-mcp:v0.1.0
+  ghcr.io/djosh34/simple-imap-mcp:v0.1.1
 ```
 
 Here the config has `state_file: /var/lib/simple-imap-mcp/state.json`, the

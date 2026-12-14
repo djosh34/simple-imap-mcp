@@ -88,3 +88,29 @@ func TestExampleConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The CLI reads listen and token_file and ignores the rest, so a full
+// server config works without its mail secrets.
+func TestLoadClient(t *testing.T) {
+	dir := t.TempDir()
+	full := "listen: 0.0.0.0:8765\ntoken_file: /run/secrets/token\nimap:\n  password_file: /nope\n"
+	c, err := LoadClient(write(t, dir, "config.yaml", full))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Listen != "0.0.0.0:8765" || c.TokenFile != "/run/secrets/token" {
+		t.Errorf("client = %+v", c)
+	}
+	for name, bad := range map[string]string{
+		"no listen":     "token_file: /run/secrets/token\n",
+		"no token_file": "listen: 127.0.0.1:8765\n",
+		"not yaml":      "listen: [\n",
+	} {
+		if _, err := LoadClient(write(t, dir, "bad.yaml", bad)); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	if _, err := LoadClient(filepath.Join(dir, "missing.yaml")); err == nil {
+		t.Error("missing file: no error")
+	}
+}
