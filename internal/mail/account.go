@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -74,7 +75,10 @@ func (a *Account) connect(ctx context.Context) (*imapclient.Client, func(), erro
 // reports on its own, as during IDLE.
 func (a *Account) connectWith(ctx context.Context, unilateral *imapclient.UnilateralDataHandler) (*imapclient.Client, func(), error) {
 	addr := net.JoinHostPort(a.cfg.IMAP.Host, strconv.Itoa(a.cfg.IMAP.Port))
-	conn, err := (&tls.Dialer{Config: a.imapTLS}).DialContext(ctx, "tcp", addr)
+	// The 30 second limit is the one imapclient.DialTLS used; ctx can end
+	// the dial sooner.
+	d := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 30 * time.Second}, Config: a.imapTLS}
+	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("imap connect: %w", err)
 	}
