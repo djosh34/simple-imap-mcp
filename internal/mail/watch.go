@@ -111,9 +111,12 @@ func (a *Account) watchOnce(ctx context.Context, w Watcher) error {
 		}
 	}
 
+	checkMail := true
 	for {
-		if err := reportNew(ctx, c, w); err != nil {
-			return err
+		if checkMail {
+			if err := reportNew(ctx, c, w); err != nil {
+				return err
+			}
 		}
 		idle, err := c.Idle()
 		if err != nil {
@@ -121,6 +124,11 @@ func (a *Account) watchOnce(ctx context.Context, w Watcher) error {
 		}
 		select {
 		case <-changed:
+			checkMail = true
+		case <-time.After(20 * time.Second):
+			// Some connections drop after 30 seconds of silence. Renew
+			// IDLE without searching the mailbox on each renewal.
+			checkMail = false
 		case <-ctx.Done():
 		case <-c.Closed():
 		}
