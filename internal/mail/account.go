@@ -40,6 +40,7 @@ func New(cfg *config.Config) (*Account, error) {
 	if err != nil {
 		return nil, err
 	}
+	imapTLS.NextProtos = []string{"imap"} // as imapclient.DialTLS sets it
 	smtpTLS, err := tlsConfig(cfg.SMTP.Host, cfg.SMTP.CAFile)
 	if err != nil {
 		return nil, err
@@ -73,14 +74,14 @@ func (a *Account) connect(ctx context.Context) (*imapclient.Client, func(), erro
 // reports on its own, as during IDLE.
 func (a *Account) connectWith(ctx context.Context, unilateral *imapclient.UnilateralDataHandler) (*imapclient.Client, func(), error) {
 	addr := net.JoinHostPort(a.cfg.IMAP.Host, strconv.Itoa(a.cfg.IMAP.Port))
-	c, err := imapclient.DialTLS(addr, &imapclient.Options{
-		TLSConfig:             a.imapTLS,
-		WordDecoder:           &mime.WordDecoder{CharsetReader: charset.Reader},
-		UnilateralDataHandler: unilateral,
-	})
+	conn, err := (&tls.Dialer{Config: a.imapTLS}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("imap connect: %w", err)
 	}
+	c := imapclient.New(conn, &imapclient.Options{
+		WordDecoder:           &mime.WordDecoder{CharsetReader: charset.Reader},
+		UnilateralDataHandler: unilateral,
+	})
 	stop := context.AfterFunc(ctx, func() { closeQuietly(c) })
 	if err := c.Login(a.cfg.IMAP.Username, a.cfg.IMAP.Password).Wait(); err != nil {
 		stop()

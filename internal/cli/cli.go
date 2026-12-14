@@ -359,23 +359,18 @@ func endpoint(listen string) (string, error) {
 }
 
 func call(ctx context.Context, cfg *config.Client, tool string, args map[string]any) (*mcp.CallToolResult, error) {
-	b, err := os.ReadFile(cfg.TokenFile)
-	if err != nil {
-		return nil, fmt.Errorf("token: %w", err)
-	}
-	token := strings.TrimSpace(string(b))
-	if token == "" {
-		return nil, fmt.Errorf("token file %s is empty", cfg.TokenFile)
-	}
 	ep, err := endpoint(cfg.Listen)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	res, err := callTool(ctx, ep, token, tool, args)
+	res, err := callTool(ctx, ep, cfg.Token, tool, args)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil, fmt.Errorf("%s: no answer from %s within %v", tool, ep, timeout)
+		err = fmt.Errorf("%s: no answer from %s within %v", tool, ep, timeout)
+		if tool == "send" {
+			err = fmt.Errorf("%w. The mail may have been sent. Check that it did not arrive before sending it again", err)
+		}
 	}
 	return res, err
 }

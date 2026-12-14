@@ -175,10 +175,13 @@ func readSecret(path string) (string, error) {
 type Client struct {
 	Listen    string `yaml:"listen"`
 	TokenFile string `yaml:"token_file"`
+
+	// Token is read from TokenFile.
+	Token string `yaml:"-"`
 }
 
-// LoadClient reads listen and token_file from the config at path and
-// ignores every other key.
+// LoadClient reads listen and token_file from the config at path, ignores
+// every other key, and reads the token.
 func LoadClient(path string) (*Client, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -193,6 +196,9 @@ func LoadClient(path string) (*Client, error) {
 	}
 	if c.TokenFile == "" {
 		return nil, fmt.Errorf("config %s: missing token_file", path)
+	}
+	if c.Token, err = readSecret(c.TokenFile); err != nil {
+		return nil, err
 	}
 	return &c, nil
 }

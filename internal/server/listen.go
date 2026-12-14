@@ -31,6 +31,9 @@ func (s *Server) Handler(token string) (http.Handler, error) {
 		Stateless:           true,
 		JSONResponse:        true,
 		MaxRequestBodyBytes: s.maxAttachmentBytes/3*4 + 4 + 1<<20,
+		// End a tool call when its caller hangs up, so a stalled IMAP
+		// server does not keep the call and its connection open.
+		PropagateRequestCancellation: true,
 	})
 	want := []byte("Bearer " + token)
 	mux := http.NewServeMux()

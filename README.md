@@ -158,6 +158,16 @@ readable by the container user (uid 65532). Every path in the config is a
 path inside the container, so a PEM file for `imap.ca_file` or
 `smtp.ca_file` goes in the mounted secrets directory too.
 
+The CLI cannot use this config on the host: the token is at a different path
+there, and the listener is published on `10.0.0.5`, not `127.0.0.1`. Give the
+CLI a file of its own with the host's view, and pass it with `--config`, or
+save it as `~/.config/simple-imap-mcp/config.yaml`:
+
+```yaml
+listen: 10.0.0.5:8765
+token_file: /etc/simple-imap-mcp/secrets/mcp_token
+```
+
 `docker logs simple-imap-mcp` shows `listening on ...` for the listener and
 `tunnel: connected` once the tunnel client has reached OpenAI. That can take
 about 30 seconds.
